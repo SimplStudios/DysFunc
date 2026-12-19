@@ -54,7 +54,7 @@ from .custom_providers import (
     load_custom_providers,
     save_custom_provider,
 )
-from .markdown_render import render_markdown
+from .markdown_render import render_markdown, visible_len
 from .memory import (
     ensure_default_docs,
     format_memory_context,
@@ -150,11 +150,19 @@ def _chat_rule_width() -> int:
     return min(76, max(44, terminal_width() - 4))
 
 
-def _render_label_rule(style: Style, label: str, color_fn: Any, left: str = "╭─ ", right_cap: str = "╮") -> str:
+def _render_label_rule(
+    style: Style,
+    label: str,
+    color_fn: Any,
+    left: str = "╭─",
+    right_cap: str = "╮",
+    styled_label: str | None = None,
+) -> str:
     w = _chat_rule_width()
-    title = f" {label} "
-    fill_len = max(4, w - len(left) - len(title) - len(right_cap))
-    return f"  {color_fn(left + title + ('─' * fill_len) + right_cap)}"
+    display = styled_label if styled_label is not None else color_fn(label)
+    title_len = visible_len(label) + 2  # single space on each side of the title
+    fill_len = max(4, w - len(left) - title_len - len(right_cap))
+    return f"  {color_fn(left)} {display} {color_fn(('─' * fill_len) + right_cap)}"
 
 
 def _render_bottom_rule(style: Style, color_fn: Any, left: str = "╰", right_cap: str = "╯") -> str:
@@ -164,11 +172,22 @@ def _render_bottom_rule(style: Style, color_fn: Any, left: str = "╰", right_ca
 
 
 def _render_ai_card(text: str, style: Style, label: str = "DYSFUNC AI") -> None:
-    """Render an AI reply inside a crisp cyan-bordered card with real terminal Markdown."""
+    """Render an AI reply inside a crisp cyan-bordered card with real wrapped Markdown."""
+    if " · " in label:
+        head, tail = label.split(" · ", 1)
+        styled_lbl = (
+            f"{style.bright_cyan(head)}"
+            f"{style.dim(' · ')}"
+            f"{style.bold(tail)}"
+        )
+    else:
+        styled_lbl = style.bright_cyan(label)
+
+    inner_width = max(24, _chat_rule_width() - 5)
     print("")
-    print(_render_label_rule(style, label, style.bright_cyan))
+    print(_render_label_rule(style, label, style.cyan, styled_label=styled_lbl))
     bar = style.cyan("│")
-    for line in render_markdown(text, style, indent=""):
+    for line in render_markdown(text, style, indent="", max_width=inner_width):
         print(f"  {bar}  {line}")
     print(_render_bottom_rule(style, style.cyan))
     print("")
@@ -216,6 +235,34 @@ def _render_terminal_card(result: dict[str, Any], style: Style) -> None:
     print(_render_bottom_rule(style, badge_color))
 
 
+def _split_speed_chunks(text: str, max_chars: int = 52) -> list[str]:
+    """Break thinking text into crisp, readable speed-reader word groups."""
+    chunks: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if len(line) <= max_chars:
+            chunks.append(line)
+            continue
+        words = line.split()
+        cur = ""
+        for word in words:
+            if not cur:
+                cur = word
+            elif len(cur) + 1 + len(word) <= max_chars:
+                cur = f"{cur} {word}"
+            else:
+                chunks.append(cur)
+                cur = word
+            while len(cur) > max_chars:
+                chunks.append(cur[: max_chars - 1] + "…")
+                cur = cur[max_chars - 1 :]
+        if cur:
+            chunks.append(cur)
+    return chunks or ([text.strip()] if text.strip() else [])
+
+
 def render_thinking_block(
     thinking: str,
     style: Style,
@@ -226,7 +273,7 @@ def render_thinking_block(
     """
     Render thinking cleanly with distinct magenta styling:
     - compact: single-line summary toggle
-    - stream: single-line speed-reader ticker that ERASES old lines in place (never a wall of text!)
+    - stream: single-line speed-reader ticker that ERASES old chunks in place at a readable pace
     - expanded: full bordered magenta drawer
     - off: hidden completely
     """
@@ -245,16 +292,21 @@ def render_thinking_block(
         return
 
     if mode == "stream":
-        max_clip = max(24, _chat_rule_width() - 26)
+        max_clip = max(28, min(56, _chat_rule_width() - 24))
+        chunks = _split_speed_chunks(clean, max_chars=max_clip)
+        total_chunks = len(chunks)
         is_tty = sys.stdout.isatty()
         if is_tty:
-            # Speed-reader mode: overwrite the SAME line so old thought text vanishes smoothly!
-            step_sleep = 0.055 if line_count <= 25 else 0.025
-            for i, ln in enumerate(lines, start=1):
-                clipped = ln if len(ln) <= max_clip else (ln[: max_clip - 1] + "…")
+            # Readable speed-reader pacing: ~0.75s for short 1-2 beat thoughts, ~0.55s/chunk typical,
+            # scaling gently down to 0.22s only for very long thoughts so it never hangs forever.
+            if total_chunks <= 2:
+                step_sleep = 0.75
+            else:
+                step_sleep = max(0.22, min(0.55, 22.0 / total_chunks))
+            for i, chunk in enumerate(chunks, start=1):
                 ticker = (
                     f"\r\033[2K  {style.magenta('◌ thought' + idx_txt)} "
-                    f"{style.dim(f'[{i}/{line_count}]')} {style.magenta('│')} {style.dim(clipped)}"
+                    f"{style.dim(f'[{i}/{total_chunks}]')} {style.magenta('│')} {chunk}"
                 )
                 sys.stdout.write(ticker)
                 sys.stdout.flush()
@@ -265,8 +317,8 @@ def render_thinking_block(
             rail = style.magenta("┊")
             print(f"  {rail} {style.magenta(f'▸ thought{idx_txt}')}{style.dim(f'{dur_txt} ({line_count} {line_word} · /think)')}")
         else:
-            # Non-TTY fallback: show only the single latest line (no wall of text!)
-            latest = lines[-1]
+            # Non-TTY fallback: show only the single latest chunk (no wall of text!)
+            latest = chunks[-1] if chunks else lines[-1]
             clipped = latest if len(latest) <= max_clip else (latest[: max_clip - 1] + "…")
             rail = style.magenta("┊")
             print(f"  {rail} {style.magenta(f'▸ thought{idx_txt}')}{style.dim(f'{dur_txt} [{line_count} {line_word}] │ {clipped}')}")

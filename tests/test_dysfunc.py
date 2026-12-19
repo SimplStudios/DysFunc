@@ -868,7 +868,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("2.4.0", buf_v.getvalue())
+            self.assertIn("2.4.5", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1602,7 +1602,9 @@ class DysFuncTests(unittest.TestCase):
         with redirect_stdout(b_ai):
             _render_ai_card("Hello **friend**!", Style(enabled=True), label="DYSFUNC AI · test")
         ai_out = b_ai.getvalue()
-        self.assertIn("╭─  DYSFUNC AI · test", ai_out)
+        self.assertIn("╭─", ai_out)
+        self.assertIn("DYSFUNC AI", ai_out)
+        self.assertIn("\033[1mtest\033[0m", ai_out)
         self.assertIn("╰─", ai_out)
         self.assertIn("\033[1;36m", ai_out)
         self.assertIn("\033[1mfriend\033[22m", ai_out)
@@ -1702,6 +1704,103 @@ class DysFuncTests(unittest.TestCase):
         r_to, _ = execute_tool("run_shell_command", {"command": "sleep 3", "timeout": 1}, cfg_admin)
         self.assertFalse(r_to["ok"])
         self.assertTrue(r_to["timed_out"])
+
+    def test_v245_markdown_wrapping_bold_model_and_speed_reader(self) -> None:
+        import io
+        import unittest.mock
+        from contextlib import redirect_stdout
+        from dysfunc_cli.ai_agent import (
+            _chat_rule_width,
+            _render_ai_card,
+            _split_speed_chunks,
+            render_thinking_block,
+        )
+        from dysfunc_cli.markdown_render import render_markdown, visible_len
+
+        # 1. Double-escaped prose (\n\n and \") is repaired outside code, untouched inside code
+        cohere_like = (
+            "Here's the blueprint:\\n\\n"
+            "- Tone: \\\"Friendly, sharp, witty when the vibe fits.\\\"\\n"
+            "- Code: `print(\"a\\nb\")`\\n\\n"
+            "Want to tweak these **prefs**?"
+        )
+        lines = render_markdown(cohere_like, Style(enabled=False), indent="", max_width=56)
+        joined = "\n".join(lines)
+        self.assertNotIn("\\n\\n", joined)
+        self.assertNotIn('\\"', joined)
+        self.assertIn('"Friendly, sharp, witty when the vibe fits."', joined)
+        self.assertIn('`print("a\\nb")`', joined)
+        # Wrapped bullet continuation keeps hanging indent
+        self.assertTrue(any(ln.startswith("- Tone:") for ln in lines))
+        self.assertTrue(all(visible_len(ln) <= 56 for ln in lines))
+
+        # Fenced code blocks keep literal \n intact
+        fenced = "Intro:\\n\\n```python\ns = \"hello\\nworld\"\n```"
+        f_lines = render_markdown(fenced, Style(enabled=False), indent="", max_width=64)
+        self.assertIn('  s = "hello\\nworld"', f_lines)
+
+        # 2. Bold AI model header, single space after ╭─, pixel-aligned top/bottom border, wrapped body
+        buf = io.StringIO()
+        long_msg = (
+            "Oh, absolutely! Here is a super long sentence explaining your config:\\n\\n"
+            "- Formatting: \\\"Keep it concise and scannable with zero giant walls of unwrapped text.\\\"\\n"
+            "- File: /home/user/.config/dysfunc/PREFERENCES.md"
+        )
+        with redirect_stdout(buf):
+            _render_ai_card(
+                long_msg,
+                Style(enabled=True),
+                label="DYSFUNC AI · command-a-reasoning-08-2025",
+            )
+        out = buf.getvalue()
+        self.assertIn("\033[1mcommand-a-reasoning-08-2025\033[0m", out)
+        self.assertNotIn("╭─  DYSFUNC", out)
+        raw_lines = [ln for ln in out.splitlines() if ln.strip()]
+        top_w = visible_len(raw_lines[0])
+        bot_w = visible_len(raw_lines[-1])
+        self.assertEqual(top_w, bot_w)
+        # No wrapped content line spills past the right border
+        self.assertTrue(all(visible_len(ln) <= top_w for ln in raw_lines))
+        # Plain text bullets styled as cyan •
+        self.assertIn("•", out)
+        self.assertNotIn("\\n", out)
+
+        # 3. Speed-reader chunks & readable pacing
+        thought = (
+            "First let me inspect the Downloads folder carefully before proposing any changes. "
+            "Then I will verify file sizes and check if backups exist."
+        )
+        chunks = _split_speed_chunks(thought, max_chars=44)
+        self.assertGreaterEqual(len(chunks), 3)
+        self.assertTrue(all(len(c) <= 44 for c in chunks))
+
+        sleeps: list[float] = []
+
+        class _FakeTTY(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        fake_out = _FakeTTY()
+        with unittest.mock.patch("sys.stdout", fake_out), unittest.mock.patch(
+            "dysfunc_cli.ai_agent.time.sleep", side_effect=sleeps.append
+        ):
+            render_thinking_block(thought, Style(enabled=False), mode="stream", duration_sec=2.3, thought_index=7)
+
+        tty_text = fake_out.getvalue()
+        self.assertIn("\r\033[2K", tty_text)
+        self.assertIn("[1/", tty_text)
+        self.assertIn("▸ thought #7", tty_text)
+        # Every beat is comfortably readable (no 0.055s flash!)
+        self.assertTrue(all(s >= 0.40 for s in sleeps), f"Sleeps too fast: {sleeps}")
+
+        # Non-TTY fallback prints only the single latest chunk summary
+        buf_nt = io.StringIO()
+        with redirect_stdout(buf_nt):
+            render_thinking_block(thought, Style(enabled=False), mode="stream", duration_sec=1.5, thought_index=8)
+        nt_lines = [ln for ln in buf_nt.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(nt_lines), 1)
+        self.assertIn("▸ thought #8", nt_lines[0])
+        self.assertLessEqual(visible_len(nt_lines[0]), _chat_rule_width() + 20)
 
 
 if __name__ == "__main__":

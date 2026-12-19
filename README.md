@@ -8,7 +8,7 @@
  |____/ \__, |___/ |_|   \__,_|_| |_|\___|
         |___/
 
-  Welcome to DysFunc!  v2.4.0 · Linux CLI
+  Welcome to DysFunc!  v2.4.5 · Linux CLI
   Organize your digital life
 ```
 
@@ -28,7 +28,11 @@ curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.s
 
 > On most Linux distros, `sudo` strips `~/.local/bin` via `secure_path`. Use `sudo ~/.local/bin/dysfunc` for `--user` / `pipx` installs, or install system-wide with the main command above. Run `hash -r` if your shell cached an old lookup.
 
-## What's New in v2.4.0
+## What's New in v2.4.5
+
+- **Clean Wrapped Markdown in AI Chat:** Repairs double-escaped `\n\n` / `\"` prose (while leaving code blocks untouched), styles bullet and numbered lists, and word-wraps long lines cleanly inside the bordered AI card.
+- **Bold AI Model Header & Aligned Borders:** Highlights the active model name in bold inside the `DYSFUNC AI · <model>` header with pixel-aligned box edges.
+- **Readable Speed-Reader Stream:** Splits thoughts into comfortable word chunks and slows ticker pacing (`~0.55s–0.75s` per beat) so you can actually read thinking updates as old chunks erase in place.
 
 - **Groq, OpenRouter & Custom Providers (`.md`):** Use Groq, OpenRouter (free models bubbled to the top!), or any OpenAI-compatible server (Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek) via **`~/.config/dysfunc/PROVIDERS.md`**. Tutorial: [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md).
 - **Live Model Fetching (no stale hardcoded lists):** `/model` queries each provider's real `/models` endpoint with keyword search/filtering and offline caching (`models_cache.json`).
