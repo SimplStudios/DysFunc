@@ -1,0 +1,7 @@
+# Always keep Linux line endings on scripts and Python files
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+dysfunc text eol=lf
+*.toml text eol=lf
+*.md text eol=lf

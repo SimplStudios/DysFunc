@@ -1,0 +1,47 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Packaging & build outputs
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+wheels/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# DysFunc runtime outputs (never commit user cleanup data)
+.dysfunc_trash/
+.dysfunc-undo.json
+dysfunc-report.txt
+playlist.m3u
+
+# Local archives & secrets
+*.zip
+*.tar.gz
+.env
+.env.*
+
+# Editor & IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS junk
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
