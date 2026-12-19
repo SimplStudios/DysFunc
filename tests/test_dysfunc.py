@@ -868,7 +868,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("2.3.2", buf_v.getvalue())
+            self.assertIn("2.4.0", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)

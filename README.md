@@ -8,7 +8,7 @@
  |____/ \__, |___/ |_|   \__,_|_| |_|\___|
         |___/
 
-  Welcome to DysFunc!  v2.3.2 · Linux CLI
+  Welcome to DysFunc!  v2.4.0 · Linux CLI
   Organize your digital life
 ```
 
@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.s
 
 > On most Linux distros, `sudo` strips `~/.local/bin` via `secure_path`. Use `sudo ~/.local/bin/dysfunc` for `--user` / `pipx` installs, or install system-wide with the main command above. Run `hash -r` if your shell cached an old lookup.
 
-## What's New in v2.3.2
+## What's New in v2.4.0
 
 - **Groq, OpenRouter & Custom Providers (`.md`):** Use Groq, OpenRouter (free models bubbled to the top!), or any OpenAI-compatible server (Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek) via **`~/.config/dysfunc/PROVIDERS.md`**. Tutorial: [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md).
 - **Live Model Fetching (no stale hardcoded lists):** `/model` queries each provider's real `/models` endpoint with keyword search/filtering and offline caching (`models_cache.json`).

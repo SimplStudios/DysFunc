@@ -109,7 +109,7 @@ def fetch_models(
     Returns a sorted list of (model_id, detail) tuples.
     """
     pid = provider.lower()
-    headers = {"Accept": "application/json", "User-Agent": "DysFunc/2.3.2"}
+    headers = {"Accept": "application/json", "User-Agent": "DysFunc/2.4.0"}
 
     if pid == "cohere":
         url = "https://api.cohere.com/v1/models?endpoint=chat"
@@ -440,7 +440,7 @@ def call_openai_compat(
     headers: dict[str, str] = {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "User-Agent": "DysFunc/2.3.2",
+        "User-Agent": "DysFunc/2.4.0",
     }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
