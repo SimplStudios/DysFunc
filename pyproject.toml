@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dysfunc"
-version = "1.0.0"
+version = "2.1.1"
 description = "Organize your digital life — lightweight Linux-only terminal file organizer with zero dependencies."
 readme = "README.md"
 license = { text = "MIT" }

@@ -82,8 +82,8 @@ _COPY_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Leading track/index numbers: "01 - Title", "1. Title", "03_Track", "2) Intro"
-_LEADING_NUM_RE = re.compile(r"^\s*(\d+)\s*(?:[-._)\]]+\s*|\s+)(.*)$")
+# Leading track/index numbers: "001 - Mood fr", "01_Track", "1. Title", "2) Intro"
+_LEADING_NUM_RE = re.compile(r"^\s*(\d+)\s*(?:([-._)\]]+)\s*|\s+)(.*)$")
 
 # Any number chunk for natural sorting
 _NATURAL_SPLIT_RE = re.compile(r"(\d+)")
@@ -94,9 +94,12 @@ _FAT32_BAD_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 # Double extensions like ".mp3.mp3" or ".jpg.jpg"
 _DOUBLE_EXT_RE = re.compile(r"(\.[a-z0-9]{2,5})\1+$", re.IGNORECASE)
 
+_SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(b|kb|k|mb|m|gb|g|tb|t)?\s*$", re.IGNORECASE)
+_DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(s|sec|m|min|h|hr|d|day|w|wk)?\s*$", re.IGNORECASE)
+
 
 def format_bytes(num_bytes: int) -> str:
-    """Format byte counts into friendly human-readable strings."""
+    """Format byte counts into concise IEC-style units (B, KB, MB, GB, TB)."""
     if num_bytes < 0:
         return "0 B"
     value = float(num_bytes)
@@ -109,10 +112,53 @@ def format_bytes(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
+def parse_size(raw: str) -> int:
+    """Parse human sizes like '500K', '12.5MB', '1G', or '4096' into bytes."""
+    m = _SIZE_RE.match(raw)
+    if not m:
+        raise ValueError(f"Invalid size '{raw}' (try e.g. 512K, 25M, 1.5G, 0B)")
+    num = float(m.group(1))
+    unit = (m.group(2) or "b").lower()
+    factors = {
+        "b": 1,
+        "k": 1024,
+        "kb": 1024,
+        "m": 1024 ** 2,
+        "mb": 1024 ** 2,
+        "g": 1024 ** 3,
+        "gb": 1024 ** 3,
+        "t": 1024 ** 4,
+        "tb": 1024 ** 4,
+    }
+    return int(round(num * factors[unit]))
+
+
+def parse_duration_seconds(raw: str) -> float:
+    """Parse duration like '30d', '12h', '2w', '45m' into seconds."""
+    m = _DURATION_RE.match(raw)
+    if not m:
+        raise ValueError(f"Invalid duration '{raw}' (try e.g. 24h, 7d, 4w)")
+    num = float(m.group(1))
+    unit = (m.group(2) or "d").lower()
+    factors = {
+        "s": 1,
+        "sec": 1,
+        "m": 60,
+        "min": 60,
+        "h": 3600,
+        "hr": 3600,
+        "d": 86400,
+        "day": 86400,
+        "w": 7 * 86400,
+        "wk": 7 * 86400,
+    }
+    return num * factors[unit]
+
+
 def natural_sort_key(text: str) -> list[tuple[int, int | str]]:
     """
-    Human-friendly natural sort key so '2' comes before '10',
-    'Track 2.mp3' comes before 'Track 10.mp3', ignoring case.
+    Natural radix sort key so '2' precedes '10',
+    and '001 - Mood fr.mp3' sorts by numeric token 1 before '002' and '010'.
     """
     parts = _NATURAL_SPLIT_RE.split(text.casefold())
     key: list[tuple[int, int | str]] = []
@@ -120,23 +166,78 @@ def natural_sort_key(text: str) -> list[tuple[int, int | str]]:
         if not part:
             continue
         if part.isdigit():
-            # Include numeric value first, then original length as tie-breaker
             key.append((0, int(part)))
         else:
             key.append((1, part))
     return key
 
 
-def split_leading_number(name: str) -> tuple[int | None, str]:
-    """Return (leading_number, remainder) if name starts with a number, else (None, name)."""
+def parse_numeric_prefix(name: str) -> tuple[int | None, str, str]:
+    """
+    Extract leading numeric prefix preserving raw digit string and remainder.
+    Returns (int_value, raw_digits, remainder).
+    Example: '001 - Mood fr' -> (1, '001', 'Mood fr')
+    """
     match = _LEADING_NUM_RE.match(name)
     if not match:
+        # Handle pure-number names like "001" or "12"
+        stripped = name.strip()
+        if stripped.isdigit():
+            return int(stripped), stripped, ""
+        return None, "", name
+    raw_digits = match.group(1)
+    rest = match.group(3).strip()
+    return int(raw_digits), raw_digits, rest
+
+
+def split_leading_number(name: str) -> tuple[int | None, str]:
+    """Return (leading_number, remainder) if name starts with a number, else (None, name)."""
+    num, _raw, rest = parse_numeric_prefix(name)
+    if num is None:
         return None, name
-    num = int(match.group(1))
-    rest = match.group(2).strip()
-    if not rest:
-        return num, ""
     return num, rest
+
+
+def detect_format_label(path: Path) -> str:
+    """Fast magic-byte/MIME format label without loading full file contents."""
+    if path.is_symlink():
+        return "symlink→ok" if path.exists() else "symlink→broken"
+    ext = path.suffix.lower()
+    try:
+        st = path.stat()
+        if st.st_size == 0:
+            return "empty (0B)"
+        with path.open("rb") as fh:
+            head = fh.read(32)
+    except OSError:
+        return "unreadable"
+
+    if head.startswith(b"ID3"):
+        ver = f"v2.{head[3]}" if len(head) > 3 else "v2"
+        return f"MP3/ID3{ver}"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "JPEG"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "PNG"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "GIF"
+    if head.startswith(b"%PDF-"):
+        return "PDF"
+    if head.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+        return "ZIP/OOXML" if ext in (".docx", ".xlsx", ".pptx", ".epub", ".odt") else "ZIP"
+    if head.startswith(b"fLaC"):
+        return "FLAC"
+    if head.startswith(b"OggS"):
+        return "OGG/OPUS"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "WAV"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "WebP"
+    if len(head) >= 8 and head[4:8] == b"ftyp":
+        return ext.lstrip(".").upper() or "ISO-BMFF"
+    if ext == ".mp3" and _has_mp3_frame_sync(head):
+        return "MP3/raw"
+    return ext.lstrip(".").upper() if ext else "binary/text"
 
 
 def normalize_duplicate_stem(filename: str) -> str:

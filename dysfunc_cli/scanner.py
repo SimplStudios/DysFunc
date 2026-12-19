@@ -60,9 +60,33 @@ class ScanIndex:
 
     def summary_line(self) -> str:
         return (
-            f"{len(self.folders)} folders, {len(self.files)} files "
-            f"({format_bytes(self.total_size)}) mapped in {self.elapsed_ms:.0f} ms"
+            f"{len(self.folders)} dirs, {len(self.files)} files "
+            f"({format_bytes(self.total_size)}) indexed in {self.elapsed_ms:.0f} ms"
         )
+
+    def detect_profile(self) -> tuple[str, str]:
+        """
+        Infer the dominant directory workload from metadata/extensions.
+        Returns (profile_key, technical_label).
+        """
+        if not self.files:
+            return "empty", "Empty directory"
+        total = len(self.files)
+        counts = {cat: cnt for cat, cnt, _ in self.category_summary()}
+        if counts.get("Music", 0) / total >= 0.45:
+            return "audio", "Audio library / MP3 player media"
+        if counts.get("Photos", 0) / total >= 0.5:
+            return "photos", "Image / DCIM media directory"
+        if counts.get("Code", 0) / total >= 0.45:
+            return "code", "Source / development workspace"
+        name_cf = self.root.name.casefold()
+        if "download" in name_cf:
+            return "downloads", "Downloads staging directory"
+        if counts.get("Videos", 0) / total >= 0.45:
+            return "videos", "Video media directory"
+        if counts.get("Documents", 0) / total >= 0.5:
+            return "docs", "Document archive"
+        return "general", "Mixed filesystem directory"
 
 
 def fast_scan(root: Path, include_hidden: bool = False) -> ScanIndex:

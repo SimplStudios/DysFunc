@@ -355,7 +355,92 @@ def prompt_path(question: str, style: Style) -> str | None:
         return None
     if not raw or raw.lower() in ("q", "quit", "cancel"):
         return None
-    # Strip surrounding quotes if the user dragged a folder into the terminal!
     if (raw.startswith("'") and raw.endswith("'")) or (raw.startswith('"') and raw.endswith('"')):
         raw = raw[1:-1]
     return raw
+
+
+def pause_step(style: Style, message: str = "Press Enter to continue...") -> None:
+    """Pause gently between phases in interactive TTY sessions so output stays readable."""
+    if not _can_use_raw_tty():
+        return
+    try:
+        input(f"\n  {style.dim(message)}")
+    except (EOFError, KeyboardInterrupt):
+        raise
+
+
+def pager_view(
+    title: str,
+    rows: list[str],
+    style: Style,
+    page_size: int = 8,
+    summary_line: str = "",
+) -> None:
+    """
+    Display long lists in bite-sized pages (default 8 rows) instead of dumping
+    everything at once. Supports ↑/↓ or n/p or ←/→ to browse, Enter/q to continue.
+    """
+    if not rows:
+        return
+    total_pages = max(1, (len(rows) + page_size - 1) // page_size)
+
+    # Non-TTY or single short page: print compactly without blocking
+    if not _can_use_raw_tty() or total_pages == 1:
+        print(f"\n  {style.bold(title)}" + (f"  {style.dim(summary_line)}" if summary_line else ""))
+        for row in rows[:page_size]:
+            print(f"    {row}")
+        if len(rows) > page_size:
+            print(f"    {style.dim(f'… {len(rows) - page_size} more item(s) omitted (run interactively or check full report).')}")
+        return
+
+    page = 0
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    width = terminal_width()
+    rendered_lines = 0
+
+    def _render() -> None:
+        nonlocal rendered_lines
+        if rendered_lines > 0:
+            _clear_block(rendered_lines)
+        start = page * page_size
+        end = min(len(rows), start + page_size)
+        header = f"  {style.bold(title)}  {style.cyan(f'[Page {page + 1}/{total_pages}]')}"
+        if summary_line:
+            header += f"  {style.dim(summary_line)}"
+        lines: list[str] = [header]
+        for r in rows[start:end]:
+            display = _truncate_plain(r, width - 6) if "\x1b" not in r else r
+            lines.append(f"    {display}")
+        lines.append(
+            f"  {style.dim('←/→ or p/n page · Enter continue · q close')}"
+        )
+        sys.stdout.write("\n".join(lines) + "\n")
+        sys.stdout.flush()
+        rendered_lines = len(lines)
+
+    sys.stdout.write("\033[?25l")
+    sys.stdout.flush()
+    try:
+        tty.setcbreak(fd)
+        _render()
+        while True:
+            key = _read_key(fd)
+            if key in ("RIGHT", "DOWN", "n", "N", "SPACE"):
+                if page < total_pages - 1:
+                    page += 1
+                    _render()
+            elif key in ("LEFT", "UP", "p", "P"):
+                if page > 0:
+                    page -= 1
+                    _render()
+            elif key in ("ENTER", "QUIT", "ESC", "EOF"):
+                _clear_block(rendered_lines)
+                print(f"  {style.dim(title)} {style.dim(f'(reviewed {len(rows)} items)')}")
+                return
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+        sys.stdout.write("\033[?25h")
+        sys.stdout.flush()
+

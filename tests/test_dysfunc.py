@@ -379,6 +379,787 @@ class DysFuncTests(unittest.TestCase):
         self.assertIsNotNone(report)
         self.assertTrue(report.exists())
 
+    def test_smart_sequence_preserves_001_and_handles_mixed_mp3(self) -> None:
+        from dysfunc_cli.organizer import analyze_sequence, plan_smart_sequence
+
+        # Case A: Already clean 3-digit zero-padded sequence ("001 - Mood fr.mp3")
+        clean_dir = self.tmp / "clean_mp3"
+        clean_dir.mkdir()
+        (clean_dir / "001 - Mood fr.mp3").write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 32)
+        (clean_dir / "002 - Chill.mp3").write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 32)
+        (clean_dir / "003 - Drive.mp3").write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 32)
+
+        rep = analyze_sequence(clean_dir)
+        self.assertTrue(rep.is_clean)
+        self.assertEqual(rep.detected_width, 3)
+        self.assertTrue(rep.is_audio_folder)
+        plan_clean = plan_smart_sequence(clean_dir, mode="append", sort_by="mtime_asc", recursive=False)
+        self.assertEqual(plan_clean.ops, [])  # MUST NOT shrink 001 -> 01!
+
+        # Case B: Mixed pre-numbered + unnumbered ordered by mtime
+        mixed = self.tmp / "mixed_mp3"
+        mixed.mkdir()
+        (mixed / "001 - Mood fr.mp3").write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 32)
+        (mixed / "002 - Late Night.mp3").write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 32)
+        older = mixed / "Z_Older_Track.mp3"
+        newer = mixed / "A_Newer_Track.mp3"
+        older.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 32)
+        newer.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 32)
+        os.utime(older, (1700000000, 1700000000))
+        os.utime(newer, (1700009000, 1700009000))
+
+        rep_m = analyze_sequence(mixed)
+        self.assertTrue(rep_m.is_mixed)
+        self.assertEqual(rep_m.detected_width, 3)
+        plan_append = plan_smart_sequence(mixed, mode="append", sort_by="mtime_asc", recursive=False)
+        apply_organize(plan_append)
+        # Originals untouched!
+        self.assertTrue((mixed / "001 - Mood fr.mp3").exists())
+        self.assertTrue((mixed / "002 - Late Night.mp3").exists())
+        # Older unnumbered becomes 003, newer becomes 004!
+        self.assertTrue((mixed / "003 - Z_Older_Track.mp3").exists())
+        self.assertTrue((mixed / "004 - A_Newer_Track.mp3").exists())
+
+        # Case C: Gaps + inconsistent pad width
+        gappy = self.tmp / "gappy"
+        gappy.mkdir()
+        (gappy / "1 - Alpha.mp3").write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 16)
+        (gappy / "003 - Gamma.mp3").write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 16)
+        rep_g = analyze_sequence(gappy)
+        self.assertEqual(rep_g.gaps, [2])
+        self.assertTrue(rep_g.inconsistent_widths)
+        apply_organize(plan_smart_sequence(gappy, mode="gaps_only", recursive=False))
+        self.assertTrue((gappy / "001 - Alpha.mp3").exists())
+        self.assertTrue((gappy / "002 - Gamma.mp3").exists())
+
+    def test_parsers_and_filter_engine(self) -> None:
+        from dysfunc_cli.commands import filter_entries
+        from dysfunc_cli.utils import detect_format_label, parse_duration_seconds, parse_size
+
+        self.assertEqual(parse_size("512K"), 512 * 1024)
+        self.assertEqual(parse_size("2MB"), 2 * 1024 * 1024)
+        self.assertEqual(parse_duration_seconds("7d"), 7 * 86400)
+        self.assertEqual(parse_duration_seconds("12h"), 12 * 3600)
+
+        jpg = self.tmp / "pic.jpg"
+        _make_valid_jpg(jpg)
+        self.assertEqual(detect_format_label(jpg), "JPEG")
+
+        (self.tmp / "a.tmp").write_bytes(b"x" * 10)
+        (self.tmp / "b.log").write_bytes(b"y" * 2048)
+        (self.tmp / "zero.txt").write_bytes(b"")
+        idx = fast_scan(self.tmp)
+        self.assertEqual(len(filter_entries(idx.files, pattern="*.tmp")), 1)
+        self.assertEqual(len(filter_entries(idx.files, exts={".log"})), 1)
+        self.assertEqual(len(filter_entries(idx.files, larger_bytes=1024)), 1)
+        self.assertEqual(len(filter_entries(idx.files, empty_only=True)), 1)
+
+    def test_cli_subcommands_help_rm_music_info_trash(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from dysfunc_cli.cli import main
+
+        def run_cli(args: list[str]) -> tuple[int, str]:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = main(["--no-color", *args])
+            return rc, buf.getvalue()
+
+        # dysfunc help & dysfunc help rm
+        rc, out = run_cli(["help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("dysfunc rm", out)
+        self.assertIn("dysfunc music", out)
+        rc, out = run_cli(["help", "rm"])
+        self.assertEqual(rc, 0)
+        self.assertIn("--pattern", out)
+
+        # Populate test dir
+        d = self.tmp / "cli_sub"
+        d.mkdir()
+        f1 = d / "single.tmp"
+        f2 = d / "bulk1.log"
+        f3 = d / "bulk2.log"
+        f4 = d / "001 - Mood fr.mp3"
+        f1.write_bytes(b"111")
+        f2.write_bytes(b"222")
+        f3.write_bytes(b"333")
+        _make_id3v23_mp3(f4, track="1", title="Mood fr", artist="Artist")
+
+        # dysfunc info & stats & find & music inspect
+        self.assertEqual(run_cli(["info", str(f4)])[0], 0)
+        rc, s_out = run_cli(["stats", str(d)])
+        self.assertEqual(rc, 0)
+        self.assertIn("Storage Stats", s_out)
+        rc, f_out = run_cli(["find", str(d), "--ext", ".log"])
+        self.assertEqual(rc, 0)
+        self.assertIn("bulk1.log", f_out)
+        rc, m_out = run_cli(["music", str(d)])
+        self.assertEqual(rc, 0)
+        self.assertIn("3-digit pad, 001–001", m_out)
+        self.assertIn("3 unnumbered alongside 1 numbered", m_out)
+
+        # dysfunc rm single file (quarantine)
+        self.assertEqual(run_cli(["rm", str(f1), "-y"])[0], 0)
+        self.assertFalse(f1.exists())
+        # dysfunc trash --list & --restore
+        rc, t_out = run_cli(["trash", str(d)])
+        self.assertEqual(rc, 0)
+        self.assertIn("single.tmp", t_out)
+        self.assertEqual(run_cli(["trash", str(d), "--restore", "-y"])[0], 0)
+        self.assertTrue(f1.exists())
+
+        # dysfunc rm bulk by extension
+        self.assertEqual(run_cli(["rm", "-p", str(d), "--ext", ".log", "-y"])[0], 0)
+        self.assertFalse(f2.exists())
+        self.assertFalse(f3.exists())
+        self.assertTrue(f4.exists())
+
+        # dysfunc rm --all --permanent
+        self.assertEqual(run_cli(["rm", "-p", str(d), "--all", "--permanent", "-y"])[0], 0)
+        self.assertFalse(f1.exists())
+        self.assertFalse(f4.exists())
+
+    def test_config_security_and_job_retention(self) -> None:
+        import stat
+        from datetime import datetime, timedelta
+        from dysfunc_cli.config import (
+            AIPermissions,
+            DysFuncConfig,
+            get_config_path,
+            load_config,
+            load_jobs,
+            mask_key,
+            prune_expired_jobs,
+            register_job,
+            save_config,
+        )
+
+        cfg_dir = self.tmp / "cfg"
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            cfg = DysFuncConfig(
+                provider="gemini",
+                cohere_api_key="co_supersecret_key_1234",
+                cohere_model="command-a-reasoning-08-2025",
+                gemini_api_key="AIza_test_secret_5678",
+                gemini_model="gemini-4-neon",
+                retention_days=3,
+                permissions=AIPermissions(open=True, read=True, write=False, admin=False),
+            )
+            saved_path = save_config(cfg)
+            self.assertEqual(saved_path, get_config_path())
+            mode = stat.S_IMODE(saved_path.stat().st_mode)
+            self.assertEqual(mode, 0o600)
+
+            loaded = load_config()
+            self.assertEqual(loaded.provider, "gemini")
+            self.assertEqual(loaded.gemini_model, "gemini-4-neon")
+            self.assertEqual(loaded.cohere_model, "command-a-reasoning-08-2025")
+            self.assertFalse(loaded.permissions.write)
+            self.assertFalse(loaded.permissions.admin)
+
+            self.assertEqual(mask_key(""), "(not set)")
+            self.assertEqual(mask_key("short"), "•••••")
+            self.assertTrue(mask_key("co_supersecret_key_1234").startswith("co_s"))
+            self.assertTrue(mask_key("co_supersecret_key_1234").endswith("1234"))
+            self.assertNotIn("supersecret", mask_key("co_supersecret_key_1234"))
+
+            # Job retention: expired manifest deleted, user file untouched
+            job_dir = self.tmp / "job_exp"
+            job_dir.mkdir()
+            user_file = job_dir / "keep_me.txt"
+            user_file.write_text("safe", encoding="utf-8")
+            manifest = job_dir / UNDO_FILENAME
+            manifest.write_text("{}", encoding="utf-8")
+            register_job(job_dir, action_count=2, retention_days=2)
+
+            # Forever job (retention_days=0) must never expire
+            forever_dir = self.tmp / "job_forever"
+            forever_dir.mkdir()
+            forever_manifest = forever_dir / UNDO_FILENAME
+            forever_manifest.write_text("{}", encoding="utf-8")
+            register_job(forever_dir, action_count=1, retention_days=0)
+
+            self.assertEqual(len(load_jobs()), 2)
+            # Not expired after 1 day
+            self.assertEqual(prune_expired_jobs(datetime.now() + timedelta(days=1)), 0)
+            self.assertTrue(manifest.exists())
+            # Expired after 3 days
+            self.assertEqual(prune_expired_jobs(datetime.now() + timedelta(days=3)), 1)
+            self.assertFalse(manifest.exists())
+            self.assertTrue(user_file.exists())
+            self.assertTrue(forever_manifest.exists())
+            self.assertEqual(len(load_jobs()), 1)
+        finally:
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+    def test_ai_tools_permissions_and_execution(self) -> None:
+        from dysfunc_cli.ai_tools import execute_tool, format_permissions_summary, format_tool_call_preview
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+
+        cfg_dir = self.tmp / "cfg_tools"
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            work = self.tmp / "ai_work"
+            work.mkdir()
+            mp3 = work / "001 - Mood fr.mp3"
+            _make_id3v23_mp3(mp3, track="1", title="Mood fr", artist="Echo")
+            note = work / "note.txt"
+            note.write_text("hello world\n", encoding="utf-8")
+
+            # Strict permission denials
+            no_open = DysFuncConfig(permissions=AIPermissions(open=False, read=True, write=True, admin=False))
+            res, _ = execute_tool("list_directory", {"path": str(work)}, no_open)
+            self.assertFalse(res["ok"])
+            self.assertIn("OPEN", res["error"])
+
+            no_read = DysFuncConfig(permissions=AIPermissions(open=True, read=False, write=True, admin=False))
+            res, _ = execute_tool("read_file", {"path": str(note)}, no_read)
+            self.assertFalse(res["ok"])
+            self.assertIn("READ", res["error"])
+
+            no_write = DysFuncConfig(permissions=AIPermissions(open=True, read=True, write=False, admin=False))
+            res, _ = execute_tool("write_file", {"path": str(work / "x.txt"), "content": "hi"}, no_write)
+            self.assertFalse(res["ok"])
+            self.assertIn("WRITE", res["error"])
+
+            default_cfg = DysFuncConfig()  # Admin OFF by default
+            self.assertIn("Admin=OFF", format_permissions_summary(default_cfg.permissions))
+            res, _ = execute_tool("run_shell_command", {"command": "echo hi"}, default_cfg)
+            self.assertFalse(res["ok"])
+            self.assertIn("ADMIN", res["error"])
+
+            # Protected paths blocked when Admin=False
+            for tool, args in (
+                ("read_file", {"path": "/etc/passwd"}),
+                ("write_file", {"path": "/etc/dysfunc_nope", "content": "no"}),
+                ("inspect_trash", {"path": "/etc"}),
+                ("restore_undo", {"path": "/etc"}),
+            ):
+                res, _ = execute_tool(tool, args, default_cfg)
+                self.assertFalse(res["ok"], f"{tool} should be blocked on protected path")
+                self.assertIn("ADMIN", res["error"])
+
+            # Open tools work
+            r_drv, _ = execute_tool("discover_drives", {}, default_cfg)
+            self.assertTrue(r_drv["ok"])
+            r_ls, _ = execute_tool("list_directory", {"path": str(work)}, default_cfg)
+            self.assertTrue(r_ls["ok"])
+            self.assertEqual(r_ls["count"], 2)
+            r_sc, _ = execute_tool("scan_directory", {"path": str(work)}, default_cfg)
+            self.assertTrue(r_sc["ok"])
+            r_ma, _ = execute_tool("music_audit", {"path": str(work)}, default_cfg)
+            self.assertTrue(r_ma["ok"])
+
+            # Read tools work on user files
+            r_rd, _ = execute_tool("read_file", {"path": str(note)}, default_cfg)
+            self.assertTrue(r_rd["ok"])
+            self.assertIn("hello world", r_rd["content"])
+
+            # Write tools: create, edit, organize (preserving 001), delete (quarantine) + undo
+            new_file = work / "created.txt"
+            r_wr, _ = execute_tool("write_file", {"path": str(new_file), "content": "alpha beta"}, default_cfg)
+            self.assertTrue(r_wr["ok"])
+            r_ed, _ = execute_tool("edit_file", {"path": str(new_file), "old_text": "beta", "new_text": "gamma"}, default_cfg)
+            self.assertTrue(r_ed["ok"])
+            self.assertEqual(new_file.read_text(encoding="utf-8"), "alpha gamma")
+
+            r_org, _ = execute_tool("organize_files", {"path": str(work), "strategy": "number", "mode": "append", "dry_run": True}, default_cfg)
+            self.assertTrue(r_org["ok"])
+            self.assertTrue(mp3.exists())  # 001 preserved!
+
+            r_del, _ = execute_tool("delete_files", {"paths": [str(new_file)], "root": str(work), "permanent": False}, default_cfg)
+            self.assertTrue(r_del["ok"])
+            self.assertEqual(r_del["handled"], 1)
+            self.assertFalse(new_file.exists())
+
+            r_tr, _ = execute_tool("inspect_trash", {"path": str(work)}, default_cfg)
+            self.assertTrue(r_tr["ok"])
+            self.assertEqual(r_tr["count"], 1)
+
+            r_un, _ = execute_tool("restore_undo", {"path": str(work)}, default_cfg)
+            self.assertTrue(r_un["ok"])
+            self.assertEqual(r_un["restored"], 1)
+            self.assertTrue(new_file.exists())
+
+            # Admin shell tool works when explicitly enabled
+            admin_cfg = DysFuncConfig(permissions=AIPermissions(open=True, read=True, write=True, admin=True))
+            r_sh, _ = execute_tool("run_shell_command", {"command": "echo dysfunc_admin_ok"}, admin_cfg)
+            self.assertTrue(r_sh["ok"])
+            self.assertIn("dysfunc_admin_ok", r_sh["stdout"])
+
+            # end_conversation sets should_end=True
+            r_end, should_end = execute_tool("end_conversation", {"farewell": "Catch you later!"}, default_cfg)
+            self.assertTrue(r_end["ok"])
+            self.assertTrue(should_end)
+            self.assertEqual(r_end["farewell"], "Catch you later!")
+
+            preview = format_tool_call_preview("read_file", {"path": str(note)})
+            self.assertIn("read_file(", preview)
+        finally:
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+    def test_ai_providers_and_agent_loop_mocked(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from dysfunc_cli.ai_agent import build_system_prompt, run_ai_turn
+        from dysfunc_cli.ai_providers import call_cohere, call_gemini
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+
+        work = self.tmp / "agent_work"
+        work.mkdir()
+        (work / "song.mp3").write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 16)
+
+        co_cfg = DysFuncConfig(
+            provider="cohere",
+            cohere_api_key="test-cohere",
+            cohere_model="command-a-reasoning-08-2025",
+            permissions=AIPermissions(open=True, read=True, write=False, admin=False),
+        )
+        prompt = build_system_prompt(co_cfg, work)
+        self.assertIn("Write=OFF", prompt)
+        self.assertIn("Admin=OFF", prompt)
+        self.assertIn("cooperative", prompt.lower())
+        self.assertIn("end_conversation", prompt)
+        self.assertNotIn("claude", prompt.lower())
+
+        # Mock Cohere 2-round tool loop (thinking + tool_plan + tool_call -> final reply)
+        co_calls: list[dict] = []
+
+        def mock_cohere_http(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+            co_calls.append({"url": url, "headers": headers, "payload": payload})
+            if len(co_calls) == 1:
+                return {
+                    "message": {
+                        "tool_plan": "I should list the directory first.",
+                        "content": [
+                            {"type": "thinking", "thinking": "Inspecting folder contents."},
+                        ],
+                        "tool_calls": [
+                            {
+                                "id": "tc_1",
+                                "type": "function",
+                                "function": {"name": "list_directory", "arguments": f'{{"path": "{work.as_posix()}"}}'},
+                            }
+                        ],
+                    }
+                }
+            return {
+                "message": {
+                    "content": [{"type": "text", "text": "Found song.mp3 in your folder!"}],
+                }
+            }
+
+        # Direct provider parse check
+        resp1 = call_cohere("test-cohere", "command-a-reasoning-08-2025", [{"role": "user", "content": "hi"}], http_post=mock_cohere_http)
+        self.assertIn("Inspecting folder contents.", resp1.thinking)
+        self.assertIn("I should list the directory first.", resp1.thinking)
+        self.assertEqual(resp1.tool_calls[0].name, "list_directory")
+        self.assertEqual(co_calls[0]["payload"].get("thinking"), {"type": "enabled"})
+
+        # Agent loop check for Cohere
+        co_calls.clear()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            reply, ended = run_ai_turn(co_cfg, work, "What's in here?", [], [], Style(enabled=False), http_post=mock_cohere_http)
+        self.assertEqual(reply, "Found song.mp3 in your folder!")
+        self.assertFalse(ended)
+        self.assertEqual(len(co_calls), 2)
+        self.assertIn("Thought", buf.getvalue())
+        self.assertIn("/think", buf.getvalue())
+        self.assertIn("list_directory", buf.getvalue())
+
+        # Mock Gemini 2-round tool loop (thought + functionCall -> end_conversation)
+        ge_cfg = DysFuncConfig(
+            provider="gemini",
+            gemini_api_key="test-gemini",
+            gemini_model="gemini-helium",
+        )
+        ge_calls: list[dict] = []
+
+        def mock_gemini_http(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+            ge_calls.append({"url": url, "headers": headers, "payload": payload})
+            if len(ge_calls) == 1:
+                return {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"thought": True, "text": "User confirmed goodbye."},
+                                    {"functionCall": {"name": "end_conversation", "args": {"farewell": "Have a great day!"}}},
+                                ]
+                            }
+                        }
+                    ]
+                }
+            return {"candidates": [{"content": {"parts": [{"text": "Done"}]}}]}
+
+        resp_g = call_gemini("test-gemini", "gemini-helium", "sys", [{"role": "user", "parts": [{"text": "yes bye"}]}], http_post=mock_gemini_http)
+        self.assertIn("User confirmed goodbye.", resp_g.thinking)
+        self.assertEqual(resp_g.tool_calls[0].name, "end_conversation")
+        self.assertEqual(ge_calls[0]["headers"]["x-goog-api-key"], "test-gemini")
+
+        ge_calls.clear()
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            reply_g, ended_g = run_ai_turn(ge_cfg, work, "yes bye", [], [], Style(enabled=False), http_post=mock_gemini_http)
+        self.assertTrue(ended_g)
+        self.assertEqual(reply_g, "Have a great day!")
+
+    def test_updater_spinner_and_new_cli_help_commands(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from dysfunc_cli.cli import main
+        from dysfunc_cli.config import DysFuncConfig
+        from dysfunc_cli.spinner import Spinner
+        from dysfunc_cli.updater import check_for_update, is_newer_version, parse_semver
+
+        # Semver checks
+        self.assertEqual(parse_semver("v2.1.3"), (2, 1, 3))
+        self.assertTrue(is_newer_version("2.1.0", "2.0.0"))
+        self.assertFalse(is_newer_version("2.0.0", "2.0.0"))
+        self.assertFalse(is_newer_version("1.9.9", "2.0.0"))
+
+        # Mock remote __init__.py via file:// URL
+        mock_init = self.tmp / "mock_init.py"
+        mock_init.write_text('__version__ = "9.9.9"\n', encoding="utf-8")
+        cfg_dir = self.tmp / "cfg_upd"
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            cfg = DysFuncConfig()
+            res = check_for_update(cfg, force=True, fetch_url=mock_init.as_uri())
+            self.assertTrue(res.checked)
+            self.assertTrue(res.update_available)
+            self.assertEqual(res.latest_version, "9.9.9")
+
+            # Spinner safe no-op when non-TTY / disabled style
+            with Spinner("Working...", style=Style(enabled=False)) as sp:
+                sp.update("Still working...")
+
+            # New CLI help topics & jobs command
+            for topic in ("ai", "settings", "update", "jobs"):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = main(["--no-color", "help", topic])
+                self.assertEqual(rc, 0, f"help {topic} failed")
+                self.assertTrue(buf.getvalue().strip())
+
+            buf_j = io.StringIO()
+            with redirect_stdout(buf_j):
+                rc_j = main(["--no-color", "jobs"])
+            self.assertEqual(rc_j, 0)
+            self.assertIn("Job", buf_j.getvalue())
+
+            buf_v = io.StringIO()
+            with redirect_stdout(buf_v):
+                with self.assertRaises(SystemExit) as cm:
+                    main(["--version"])
+            self.assertEqual(cm.exception.code, 0)
+            self.assertIn("2.1.1", buf_v.getvalue())
+        finally:
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+    def test_v21_any_file_metadata_redo_sizes_and_timeshift_guard(self) -> None:
+        import base64
+        import io
+        import stat
+        from contextlib import redirect_stdout
+        from datetime import datetime, timedelta
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.cli import main
+        from dysfunc_cli.config import DysFuncConfig, load_config, prune_expired_jobs
+        from dysfunc_cli.undo import (
+            HISTORY_DIRNAME,
+            REDO_FILENAME,
+            TIMESHIFT_NOTE,
+            UNDO_FILENAME,
+            UndoLog,
+            load_receipt,
+            redo_last_undo,
+            rollback_last_run,
+        )
+
+        cfg_dir = self.tmp / "cfg_v21"
+        ws = self.tmp / "coding_ws"
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            cfg = DysFuncConfig(retention_days=2)
+
+            # 1. Default coding folders config tool
+            r_ws, _ = execute_tool("configure_default_folders", {"action": "set_workspace", "path": str(ws)}, cfg)
+            self.assertTrue(r_ws["ok"])
+            self.assertTrue(ws.is_dir())
+            self.assertEqual(load_config().default_workspace, str(ws.resolve()))
+
+            extra = self.tmp / "other_proj"
+            extra.mkdir()
+            execute_tool("configure_default_folders", {"action": "add", "path": str(extra)}, cfg)
+            self.assertEqual(len(load_config().default_folders), 2)
+            execute_tool("configure_default_folders", {"action": "remove", "path": str(extra)}, cfg)
+            self.assertEqual(len(load_config().default_folders), 1)
+
+            # 2. Create ANY file type: executable script + binary PNG via base64 + relative path inside default_workspace!
+            r_sh, _ = execute_tool(
+                "write_file",
+                {"path": "hello.sh", "content": "#!/bin/sh\necho hi\n", "executable": True, "receipt_root": str(ws)},
+                cfg,
+            )
+            self.assertTrue(r_sh["ok"])
+            self.assertIsNone(r_sh["prev_size"])
+            self.assertGreater(r_sh["new_size"], 0)
+            self.assertIn("new →", r_sh["size_summary"])
+            sh_path = ws / "hello.sh"
+            self.assertTrue(sh_path.exists())
+            self.assertTrue(bool(sh_path.stat().st_mode & stat.S_IXUSR))
+
+            # Undo create -> writes .dysfunc-redo.json -> redo restores exact file!
+            ub = rollback_last_run(ws)
+            self.assertEqual(ub.restored, 1)
+            self.assertTrue(ub.redo_saved)
+            self.assertFalse(sh_path.exists())
+            self.assertTrue((ws / REDO_FILENAME).exists())
+
+            rd = redo_last_undo(ws)
+            self.assertEqual(rd.restored, 1)
+            self.assertTrue(sh_path.exists())
+            self.assertTrue((ws / UNDO_FILENAME).exists())
+
+            # Binary file creation via base64
+            raw_bin = b"\x89PNG\r\n\x1a\n" + b"\x00\x01\x02\x03" * 4
+            r_bin, _ = execute_tool(
+                "write_file",
+                {
+                    "path": str(ws / "pixel.png"),
+                    "content_base64": base64.b64encode(raw_bin).decode("ascii"),
+                    "receipt_root": str(ws),
+                },
+                cfg,
+            )
+            self.assertTrue(r_bin["ok"])
+            self.assertEqual((ws / "pixel.png").read_bytes(), raw_bin)
+
+            # 3. Batch scaffold in one receipt
+            r_dir, _ = execute_tool("create_directory", {"path": str(ws / "src"), "receipt_root": str(ws)}, cfg)
+            self.assertTrue(r_dir["ok"])
+            r_bat, _ = execute_tool(
+                "batch_create_files",
+                {
+                    "root": str(ws),
+                    "files": [
+                        {"path": "src/app.py", "content": "print('v1')\n"},
+                        {"path": "README.md", "content": "# Demo\n"},
+                    ],
+                },
+                cfg,
+            )
+            self.assertTrue(r_bat["ok"])
+            self.assertEqual(r_bat["count"], 2)
+
+            # 4. Patch file (line range + replace + append) + Undo/Redo exact bytes & sizes
+            app_py = ws / "src" / "app.py"
+            orig_size = app_py.stat().st_size
+            r_pt, _ = execute_tool(
+                "patch_file",
+                {
+                    "path": str(app_py),
+                    "replacements": [{"old_text": "v1", "new_text": "v2 - bigger message"}],
+                    "append": "print('bye')\n",
+                    "receipt_root": str(ws),
+                },
+                cfg,
+            )
+            self.assertTrue(r_pt["ok"])
+            self.assertEqual(r_pt["prev_size"], orig_size)
+            self.assertGreater(r_pt["new_size"], orig_size)
+            edited_bytes = app_py.read_bytes()
+
+            rec = load_receipt(ws, "undo")
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["actions"][0]["prev_size"], orig_size)
+            self.assertEqual(rec["actions"][0]["new_size"], len(edited_bytes))
+
+            # Undo edit -> back to exact original bytes
+            rollback_last_run(ws)
+            self.assertEqual(app_py.read_text(encoding="utf-8"), "print('v1')\n")
+            # Redo edit -> back to exact edited bytes
+            redo_last_undo(ws)
+            self.assertEqual(app_py.read_bytes(), edited_bytes)
+
+            # 5. Metadata editing: MP3 ID3v2.3 tags, chmod mode, and mtime + Undo/Redo!
+            mp3 = ws / "track.mp3"
+            _make_id3v23_mp3(mp3, track="1", title="Old Title", artist="Old Artist")
+            orig_mp3_bytes = mp3.read_bytes()
+            orig_mtime = mp3.stat().st_mtime
+            r_md, _ = execute_tool(
+                "edit_metadata",
+                {
+                    "path": str(mp3),
+                    "mode": "0750",
+                    "mtime": "2024-06-15T10:30:00",
+                    "id3": {"title": "New Shiny Title", "artist": "New Artist", "album": "LP1", "track": "5"},
+                    "receipt_root": str(ws),
+                },
+                cfg,
+            )
+            self.assertTrue(r_md["ok"])
+            tag_after = read_audio_tag(mp3)
+            self.assertEqual(tag_after.title, "New Shiny Title")
+            self.assertEqual(tag_after.artist, "New Artist")
+            self.assertEqual(tag_after.track, 5)
+            self.assertEqual(stat.S_IMODE(mp3.stat().st_mode), 0o750)
+
+            # Undo metadata restores original MP3 bytes (old ID3) & mtime!
+            rollback_last_run(ws)
+            self.assertEqual(mp3.read_bytes(), orig_mp3_bytes)
+            self.assertAlmostEqual(mp3.stat().st_mtime, orig_mtime, delta=2.0)
+            # Redo metadata re-applies new ID3 & mode!
+            redo_last_undo(ws)
+            self.assertEqual(read_audio_tag(mp3).title, "New Shiny Title")
+            self.assertEqual(stat.S_IMODE(mp3.stat().st_mode), 0o750)
+
+            # 6. inspect_receipt & CLI redo/help
+            r_ins, _ = execute_tool("inspect_receipt", {"path": str(ws), "which": "undo"}, cfg)
+            self.assertTrue(r_ins["ok"])
+            self.assertIn("→", r_ins["actions"][0]["size_summary"])
+
+            buf_h = io.StringIO()
+            with redirect_stdout(buf_h):
+                self.assertEqual(main(["--no-color", "help", "redo"]), 0)
+            self.assertIn(".dysfunc-redo.json", buf_h.getvalue())
+
+            buf_u = io.StringIO()
+            with redirect_stdout(buf_u):
+                self.assertEqual(main(["--no-color", "undo", str(ws), "-y"]), 0)
+            self.assertIn("Saved .dysfunc-redo.json", buf_u.getvalue())
+
+            buf_r = io.StringIO()
+            with redirect_stdout(buf_r):
+                self.assertEqual(main(["--no-color", "redo", str(ws), "-y"]), 0)
+            self.assertIn("Re-applied", buf_r.getvalue())
+
+            # 7. Timeshift warning on protected Linux system paths
+            sys_log = UndoLog(root=ws)
+            sys_log.record_create(Path("/etc/fake_dysfunc_file"), 42)
+            self.assertEqual(sys_log.actions, [])
+            self.assertTrue(sys_log.system_warnings)
+            self.assertIn("Timeshift", sys_log.system_warnings[0])
+            self.assertIn("Timeshift", TIMESHIFT_NOTE)
+
+            # 8. Retention pruning deletes undo, redo, and .dysfunc-history (never user files!)
+            (ws / REDO_FILENAME).write_text("{}", encoding="utf-8")
+            self.assertTrue((ws / HISTORY_DIRNAME).is_dir())
+            pruned = prune_expired_jobs(datetime.now() + timedelta(days=5))
+            self.assertEqual(pruned, 1)
+            self.assertFalse((ws / UNDO_FILENAME).exists())
+            self.assertFalse((ws / REDO_FILENAME).exists())
+            self.assertFalse((ws / HISTORY_DIRNAME).exists())
+            self.assertTrue(mp3.exists())  # User file untouched!
+        finally:
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+    def test_v21_skills_and_thinking_dropdown(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from dysfunc_cli.ai_agent import build_system_prompt, open_thinking_dropdown, render_thinking_block
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.config import DysFuncConfig, get_skills_dir
+
+        cfg_dir = self.tmp / "cfg_skills"
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            # Add a custom user skill
+            sdir = get_skills_dir()
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / "rust-helper.md").write_text("# Rust Cargo scaffolding helper\nUse cargo check.\n", encoding="utf-8")
+
+            cfg = DysFuncConfig(thinking_mode="dropdown", default_workspace=str(self.tmp))
+            r_sk, _ = execute_tool("list_skills", {}, cfg)
+            self.assertTrue(r_sk["ok"])
+            names = [s["name"] for s in r_sk["skills"]]
+            self.assertIn("create-any-file", names)
+            self.assertIn("metadata-editor", names)
+            self.assertIn("safe-rollback", names)
+            self.assertIn("rust-helper", names)
+
+            sys_prompt = build_system_prompt(cfg, self.tmp)
+            self.assertIn("Timeshift", sys_prompt)
+            self.assertIn("apologize", sys_prompt.lower())
+            self.assertIn("rust-helper", sys_prompt)
+            self.assertIn("EXTREME care", sys_prompt)
+            self.assertIn("warning machine", sys_prompt.lower())
+
+            # Auto-save API key from env to device (0600)
+            import stat as _stat
+            from dysfunc_cli.config import get_config_path, load_config
+            old_co = os.environ.get("COHERE_API_KEY")
+            os.environ["COHERE_API_KEY"] = "co_auto_saved_test_9999"
+            try:
+                auto_cfg = DysFuncConfig(provider="cohere")
+                self.assertTrue(auto_cfg.auto_save_active_key())
+                self.assertEqual(load_config().cohere_api_key, "co_auto_saved_test_9999")
+                self.assertEqual(_stat.S_IMODE(get_config_path().stat().st_mode), 0o600)
+                # Second call is a no-op
+                self.assertFalse(auto_cfg.auto_save_active_key())
+            finally:
+                if old_co is None:
+                    os.environ.pop("COHERE_API_KEY", None)
+                else:
+                    os.environ["COHERE_API_KEY"] = old_co
+
+            # Thinking dropdown modes
+            secret_thought = "Line one secret thought\nLine two detail"
+            b_drop = io.StringIO()
+            with redirect_stdout(b_drop):
+                render_thinking_block(secret_thought, Style(enabled=False), mode="dropdown", duration_sec=1.2, thought_index=1)
+            self.assertIn("▸ Thought #1", b_drop.getvalue())
+            self.assertIn("/think", b_drop.getvalue())
+            self.assertNotIn("Line one secret thought", b_drop.getvalue())
+
+            b_exp = io.StringIO()
+            with redirect_stdout(b_exp):
+                render_thinking_block(secret_thought, Style(enabled=False), mode="expanded", duration_sec=1.2, thought_index=1)
+            self.assertIn("▾ Thought #1", b_exp.getvalue())
+            self.assertIn("Line one secret thought", b_exp.getvalue())
+
+            b_hid = io.StringIO()
+            with redirect_stdout(b_hid):
+                render_thinking_block(secret_thought, Style(enabled=False), mode="hidden", duration_sec=1.2, thought_index=1)
+            self.assertEqual(b_hid.getvalue(), "")
+
+            # Interactive toggle helper expands thought #1 then collapses it
+            history = [{"index": 1, "duration": 0.9, "model": "test", "text": secret_thought, "expanded": False}]
+            b_tog = io.StringIO()
+            with redirect_stdout(b_tog):
+                open_thinking_dropdown(history, Style(enabled=False), arg="1")
+            self.assertTrue(history[0]["expanded"])
+            self.assertIn("▾ Thought #1", b_tog.getvalue())
+            with redirect_stdout(io.StringIO()):
+                open_thinking_dropdown(history, Style(enabled=False), arg="1")
+            self.assertFalse(history[0]["expanded"])
+        finally:
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
 
 if __name__ == "__main__":
     unittest.main()

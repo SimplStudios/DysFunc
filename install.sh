@@ -221,9 +221,12 @@ echo "  Installing DysFunc into ${LIB_DIR}..."
 mkdir -p "$BIN_DIR" "$LIB_DIR"
 
 # Replace any previous install cleanly (including legacy src/ layout)
-rm -rf "${LIB_DIR}/src" "${LIB_DIR}/dysfunc_cli" "${LIB_DIR}/dysfunc"
+rm -rf "${LIB_DIR}/src" "${LIB_DIR}/dysfunc_cli" "${LIB_DIR}/dysfunc" "${LIB_DIR}/docs"
 cp -r "${SOURCE_DIR}/dysfunc_cli" "${LIB_DIR}/dysfunc_cli"
 cp "${SOURCE_DIR}/dysfunc" "${LIB_DIR}/dysfunc"
+if [ -d "${SOURCE_DIR}/docs" ]; then
+  cp -r "${SOURCE_DIR}/docs" "${LIB_DIR}/docs"
+fi
 
 # Strip any cached bytecode copied from a local folder
 find "${LIB_DIR}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true

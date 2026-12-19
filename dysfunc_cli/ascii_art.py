@@ -1,4 +1,4 @@
-"""ASCII banners, colors, and friendly sign-off art for DysFunc."""
+"""ASCII banners, ANSI styling, step breadcrumbs, and crisp terminal headers."""
 
 from __future__ import annotations
 
@@ -19,14 +19,14 @@ WELCOME_BANNER = r"""
 COMPACT_BANNER = "=== DysFunc ==="
 
 BYE_ART = r"""
-   \o/  All tidy!
+   \o/  Clean exit (status 0)
     |
    / \
 """.strip("\n")
 
 
 class Style:
-    """ANSI color helper that respects NO_COLOR, --no-color, and TTY state."""
+    """ANSI color helper respecting NO_COLOR, --no-color, and TTY capability."""
 
     def __init__(self, enabled: bool | None = None) -> None:
         if enabled is None:
@@ -81,8 +81,8 @@ def terminal_width(default: int = 80) -> int:
         return default
 
 
-def render_welcome(style: Style) -> str:
-    """Render the welcome ASCII art with caption, fitting smaller terminals."""
+def render_welcome(style: Style, version: str = "1.1.0") -> str:
+    """Render welcome ASCII art with caption and subtle version tag."""
     width = terminal_width()
     lines: list[str] = []
     if width >= 48:
@@ -90,33 +90,42 @@ def render_welcome(style: Style) -> str:
     else:
         lines.append(style.bright_cyan(COMPACT_BANNER))
     lines.append("")
-    lines.append(f"  {style.bold('Welcome to DysFunc!')}")
-    lines.append(f"  {style.dim('Organize your digital life')}")
-    lines.append(f"  {style.dim('─' * min(44, max(20, width - 4)))}")
+    lines.append(f"  {style.bold('Welcome to DysFunc!')}  {style.dim(f'v{version} · Linux CLI')}")
+    lines.append(f"  {style.dim('Organize your digital life — run `dysfunc help` for commands')}")
+    lines.append(f"  {style.dim('─' * min(58, max(24, width - 4)))}")
     return "\n".join(lines)
 
 
 def render_goodbye(style: Style, message: str = "Have a wonderful day!") -> str:
-    """Render a warm closing banner."""
     lines = [
         "",
         style.bright_green(BYE_ART),
         "",
         f"  {style.bright_green(message)}",
-        f"  {style.dim('Thanks for trusting DysFunc with your digital life.')}",
+        f"  {style.dim('Thanks for using DysFunc.')}",
         "",
     ]
     return "\n".join(lines)
 
 
-def render_phase_header(style: Style, step: int, title: str, subtitle: str) -> str:
-    width = min(64, max(32, terminal_width() - 4))
+def render_phase_header(style: Style, step: int, total: int, title: str, subtitle: str) -> str:
+    width = min(64, max(36, terminal_width() - 4))
     bar = "═" * width
+    header = f"PHASE {step}/{total} · {title}"
     return "\n".join([
         "",
         style.cyan(f"╔{bar}╗"),
-        style.cyan("║ ") + style.bold(f"PHASE {step} · {title}".ljust(width - 2)) + style.cyan(" ║"),
+        style.cyan("║ ") + style.bold(header.ljust(width - 2)) + style.cyan(" ║"),
         style.cyan("║ ") + style.dim(subtitle[: width - 2].ljust(width - 2)) + style.cyan(" ║"),
         style.cyan(f"╚{bar}╝"),
         "",
     ])
+
+
+def render_section_header(style: Style, title: str, meta: str = "") -> str:
+    width = min(64, max(32, terminal_width() - 4))
+    head = f"  {style.bright_cyan('◆')} {style.bold(title)}"
+    if meta:
+        head += f"  {style.dim(meta)}"
+    rule = f"  {style.dim('─' * width)}"
+    return f"\n{head}\n{rule}"
