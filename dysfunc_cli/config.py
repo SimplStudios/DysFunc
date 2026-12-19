@@ -1,4 +1,4 @@
-"""Persistent DysFunc configuration, AI credentials, permissions, retention, and job registry."""
+"""Persistent DysFunc configuration, multi-key rotation, live model cache, permissions & job registry."""
 
 from __future__ import annotations
 
@@ -8,23 +8,59 @@ import stat
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+from .custom_providers import CustomProvider, load_custom_providers
 from .platform_check import get_real_user_info
 
 
-COHERE_MODELS: list[tuple[str, str]] = [
-    ("command-a-03-2025", "Flagship — best tool use & intricate reasoning"),
-    ("command-a-reasoning-08-2025", "Deep thinking blocks & complex multi-step tasks"),
-    ("command-r-plus-08-2024", "Strong tool calling & long-context reading"),
-    ("command-r-08-2024", "Fast & lightweight for everyday tasks"),
-]
+BUILTIN_PROVIDERS: dict[str, dict[str, Any]] = {
+    "cohere": {
+        "name": "Cohere",
+        "dialect": "cohere",
+        "base_url": "https://api.cohere.com/v2",
+        "chat_url": "https://api.cohere.com/v2/chat",
+        "models_url": "https://api.cohere.com/v1/models?endpoint=chat",
+        "env_key": "COHERE_API_KEY",
+        "auth_required": True,
+        "key_hint": "dashboard.cohere.com/api-keys",
+        "badge": "COHERE",
+    },
+    "gemini": {
+        "name": "Google Gemini",
+        "dialect": "gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "models_url": "https://generativelanguage.googleapis.com/v1beta/models",
+        "env_key": "GEMINI_API_KEY",
+        "auth_required": True,
+        "key_hint": "aistudio.google.com/apikey",
+        "badge": "GEMINI",
+    },
+    "groq": {
+        "name": "Groq",
+        "dialect": "openai",
+        "base_url": "https://api.groq.com/openai/v1",
+        "chat_url": "https://api.groq.com/openai/v1/chat/completions",
+        "models_url": "https://api.groq.com/openai/v1/models",
+        "env_key": "GROQ_API_KEY",
+        "auth_required": True,
+        "key_hint": "console.groq.com/keys",
+        "badge": "GROQ",
+    },
+    "openrouter": {
+        "name": "OpenRouter",
+        "dialect": "openai",
+        "base_url": "https://openrouter.ai/api/v1",
+        "chat_url": "https://openrouter.ai/api/v1/chat/completions",
+        "models_url": "https://openrouter.ai/api/v1/models",
+        "env_key": "OPENROUTER_API_KEY",
+        "auth_required": True,
+        "key_hint": "openrouter.ai/keys",
+        "badge": "ROUTER",
+    },
+}
 
-GEMINI_MODELS: list[tuple[str, str]] = [
-    ("gemini-helium", "Fast default — crisp Q&A, organizing & everyday tools"),
-    ("gemini-4-neon", "Complex reasoning, scripting & intricate multi-step work"),
-    ("gemini-4-carbon", "Deep reasoning & complex troubleshooting"),
-    ("gemini-3.5-flash-lite", "Ultra-fast & lightweight"),
-]
+DEFAULT_PROVIDER_ORDER: tuple[str, ...] = ("cohere", "gemini", "groq", "openrouter")
 
 RETENTION_PRESETS: list[tuple[int, str]] = [
     (1, "1 day"),
@@ -33,6 +69,13 @@ RETENTION_PRESETS: list[tuple[int, str]] = [
     (4, "4 days"),
     (5, "5 days"),
     (0, "Keep forever (manual cleanup only)"),
+]
+
+THINKING_MODES: list[tuple[str, str]] = [
+    ("compact", "One-line toggle (▸ thought #1 · 2.1s — clean & uncluttered)"),
+    ("stream", "Live stream (shows thought lines smoothly as they arrive)"),
+    ("expanded", "Always shown (full thinking text expanded inline)"),
+    ("off", "Off (no thinking shown & skips reasoning tokens when supported)"),
 ]
 
 
@@ -60,11 +103,67 @@ def get_skills_dir() -> Path:
     return get_config_dir() / "skills"
 
 
-THINKING_MODES: list[tuple[str, str]] = [
-    ("dropdown", "Collapsed dropdown (▸ Thought — use /think to expand)"),
-    ("expanded", "Always expanded (▾ full thinking block shown inline)"),
-    ("hidden", "Hidden (clean replies only)"),
-]
+def get_models_cache_path() -> Path:
+    return get_config_dir() / "models_cache.json"
+
+
+def _split_keys(raw: str) -> list[str]:
+    """Parse single or comma/newline-separated API keys, preserving order & deduping."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in raw.replace("\n", ",").split(","):
+        k = part.strip()
+        if k and k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
+def provider_display_name(provider_id: str, custom_map: dict[str, CustomProvider] | None = None) -> str:
+    pid = provider_id.lower()
+    if pid in BUILTIN_PROVIDERS:
+        return str(BUILTIN_PROVIDERS[pid]["name"])
+    cmap = custom_map if custom_map is not None else load_custom_providers()
+    if pid in cmap:
+        return cmap[pid].name
+    return pid
+
+
+def provider_env_var(provider_id: str, custom_map: dict[str, CustomProvider] | None = None) -> str:
+    pid = provider_id.lower()
+    if pid in BUILTIN_PROVIDERS:
+        return str(BUILTIN_PROVIDERS[pid]["env_key"])
+    cmap = custom_map if custom_map is not None else load_custom_providers()
+    if pid in cmap and cmap[pid].env_key:
+        return cmap[pid].env_key
+    return "CUSTOM_API_KEY"
+
+
+def provider_auth_required(provider_id: str, custom_map: dict[str, CustomProvider] | None = None) -> bool:
+    pid = provider_id.lower()
+    if pid in BUILTIN_PROVIDERS:
+        return bool(BUILTIN_PROVIDERS[pid].get("auth_required", True))
+    cmap = custom_map if custom_map is not None else load_custom_providers()
+    if pid in cmap:
+        return cmap[pid].auth_required
+    return True
+
+
+def provider_base_url(provider_id: str, custom_map: dict[str, CustomProvider] | None = None) -> str:
+    pid = provider_id.lower()
+    if pid in BUILTIN_PROVIDERS:
+        return str(BUILTIN_PROVIDERS[pid]["base_url"])
+    cmap = custom_map if custom_map is not None else load_custom_providers()
+    if pid in cmap:
+        return cmap[pid].normalized_base_url
+    return ""
+
+
+def provider_dialect(provider_id: str) -> str:
+    pid = provider_id.lower()
+    if pid in BUILTIN_PROVIDERS:
+        return str(BUILTIN_PROVIDERS[pid]["dialect"])
+    return "openai"
 
 
 @dataclass
@@ -82,13 +181,12 @@ class AIPermissions:
 
 @dataclass
 class DysFuncConfig:
-    provider: str = "cohere"  # "cohere" | "gemini"
-    cohere_api_key: str = ""
-    cohere_model: str = "command-a-03-2025"
-    gemini_api_key: str = ""
-    gemini_model: str = "gemini-helium"
+    provider: str = "cohere"  # "cohere" | "gemini" | "groq" | "openrouter" | <custom-id>
+    api_keys: dict[str, list[str]] = field(default_factory=dict)
+    active_key_index: dict[str, int] = field(default_factory=dict)
+    models: dict[str, str] = field(default_factory=dict)
     show_thinking: bool = True
-    thinking_mode: str = "dropdown"  # "dropdown" | "expanded" | "hidden"
+    thinking_mode: str = "compact"  # "compact" | "stream" | "expanded" | "off"
     default_workspace: str = ""
     default_folders: list[str] = field(default_factory=list)
     retention_days: int = 3  # 1-5 typical, custom allowed, 0 = keep forever
@@ -98,45 +196,242 @@ class DysFuncConfig:
     latest_known_version: str = ""
     permissions: AIPermissions = field(default_factory=AIPermissions)
 
+    def __init__(
+        self,
+        provider: str = "cohere",
+        api_keys: dict[str, list[str]] | None = None,
+        active_key_index: dict[str, int] | None = None,
+        models: dict[str, str] | None = None,
+        show_thinking: bool = True,
+        thinking_mode: str = "compact",
+        default_workspace: str = "",
+        default_folders: list[str] | None = None,
+        retention_days: int = 3,
+        auto_update: bool = True,
+        check_updates: bool = True,
+        last_update_check: float = 0.0,
+        latest_known_version: str = "",
+        permissions: AIPermissions | None = None,
+        *,
+        cohere_api_key: str = "",
+        gemini_api_key: str = "",
+        cohere_model: str = "",
+        gemini_model: str = "",
+    ) -> None:
+        self.provider = provider
+        self.api_keys = {k.lower(): _split_keys(",".join(v) if isinstance(v, list) else str(v)) for k, v in (api_keys or {}).items() if v}
+        self.active_key_index = {k.lower(): max(0, int(v)) for k, v in (active_key_index or {}).items()}
+        self.models = {k.lower(): str(v).strip() for k, v in (models or {}).items() if str(v).strip()}
+        self.show_thinking = show_thinking
+        self.thinking_mode = thinking_mode
+        self.default_workspace = default_workspace
+        self.default_folders = list(default_folders) if default_folders is not None else []
+        self.retention_days = retention_days
+        self.auto_update = auto_update
+        self.check_updates = check_updates
+        self.last_update_check = last_update_check
+        self.latest_known_version = latest_known_version
+        self.permissions = permissions if permissions is not None else AIPermissions()
+        # Migrate legacy constructor kwargs seamlessly into multi-key/model maps
+        if cohere_api_key:
+            self.add_api_keys("cohere", cohere_api_key)
+        if gemini_api_key:
+            self.add_api_keys("gemini", gemini_api_key)
+        if cohere_model and "cohere" not in self.models:
+            self.set_model_for("cohere", cohere_model)
+        if gemini_model and "gemini" not in self.models:
+            self.set_model_for("gemini", gemini_model)
+
+    # ── Backward-compatible convenience properties ────────────────────────────
+    @property
+    def cohere_api_key(self) -> str:
+        return self.active_key_for("cohere")
+
+    @cohere_api_key.setter
+    def cohere_api_key(self, value: str) -> None:
+        self.set_single_key("cohere", value)
+
+    @property
+    def gemini_api_key(self) -> str:
+        return self.active_key_for("gemini")
+
+    @gemini_api_key.setter
+    def gemini_api_key(self, value: str) -> None:
+        self.set_single_key("gemini", value)
+
+    @property
+    def cohere_model(self) -> str:
+        return self.model_for("cohere")
+
+    @cohere_model.setter
+    def cohere_model(self, value: str) -> None:
+        self.set_model_for("cohere", value)
+
+    @property
+    def gemini_model(self) -> str:
+        return self.model_for("gemini")
+
+    @gemini_model.setter
+    def gemini_model(self, value: str) -> None:
+        self.set_model_for("gemini", value)
+
+    # ── Live model helpers (no hardcoded stale lists!) ────────────────────────
+    def model_for(self, provider: str | None = None) -> str:
+        pid = (provider or self.provider).lower()
+        saved = str(self.models.get(pid, "")).strip()
+        if saved:
+            return saved
+        if pid not in BUILTIN_PROVIDERS:
+            cmap = load_custom_providers()
+            if pid in cmap and cmap[pid].default_model:
+                return cmap[pid].default_model
+        return ""
+
     def active_model(self) -> str:
-        return self.cohere_model if self.provider == "cohere" else self.gemini_model
+        return self.model_for(self.provider)
+
+    def set_model_for(self, provider: str, model: str) -> None:
+        pid = provider.lower()
+        val = model.strip()
+        if val:
+            self.models[pid] = val
+        else:
+            self.models.pop(pid, None)
+
+    # ── Multi-key ring & rotation helpers ─────────────────────────────────────
+    def keys_for(self, provider: str | None = None) -> list[str]:
+        pid = (provider or self.provider).lower()
+        raw_list = self.api_keys.get(pid, [])
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for k in raw_list:
+            ks = str(k).strip()
+            if ks and ks not in seen:
+                seen.add(ks)
+                cleaned.append(ks)
+        if cleaned:
+            return cleaned
+        env_name = provider_env_var(pid)
+        env_raw = os.environ.get(env_name, "").strip()
+        return _split_keys(env_raw) if env_raw else []
+
+    def saved_keys_for(self, provider: str | None = None) -> list[str]:
+        pid = (provider or self.provider).lower()
+        return [str(k).strip() for k in self.api_keys.get(pid, []) if str(k).strip()]
+
+    def key_index_for(self, provider: str | None = None) -> int:
+        pid = (provider or self.provider).lower()
+        keys = self.keys_for(pid)
+        if not keys:
+            return 0
+        idx = int(self.active_key_index.get(pid, 0) or 0)
+        return idx % len(keys)
+
+    def active_key_for(self, provider: str | None = None) -> str:
+        keys = self.keys_for(provider)
+        if not keys:
+            return ""
+        return keys[self.key_index_for(provider)]
 
     def active_api_key(self) -> str:
-        if self.provider == "cohere":
-            return self.cohere_api_key or os.environ.get("COHERE_API_KEY", "").strip()
-        return self.gemini_api_key or os.environ.get("GEMINI_API_KEY", "").strip()
+        return self.active_key_for(self.provider)
 
     def api_key_for(self, provider: str) -> str:
-        if provider == "cohere":
-            return self.cohere_api_key or os.environ.get("COHERE_API_KEY", "").strip()
-        return self.gemini_api_key or os.environ.get("GEMINI_API_KEY", "").strip()
+        return self.active_key_for(provider)
+
+    def set_single_key(self, provider: str, raw: str) -> None:
+        pid = provider.lower()
+        keys = _split_keys(raw)
+        if keys:
+            self.api_keys[pid] = keys
+            self.active_key_index[pid] = 0
+        else:
+            self.api_keys.pop(pid, None)
+            self.active_key_index.pop(pid, None)
+
+    def add_api_keys(self, provider: str, raw: str) -> int:
+        """Add one or comma-separated API keys to a provider's rotation ring. Returns count added."""
+        pid = provider.lower()
+        incoming = _split_keys(raw)
+        if not incoming:
+            return 0
+        current = self.saved_keys_for(pid)
+        added = 0
+        for k in incoming:
+            if k not in current:
+                current.append(k)
+                added += 1
+        if current:
+            self.api_keys[pid] = current
+            self.active_key_index[pid] = min(int(self.active_key_index.get(pid, 0) or 0), len(current) - 1)
+        return added
+
+    def remove_api_key(self, provider: str, index: int) -> str | None:
+        pid = provider.lower()
+        current = self.saved_keys_for(pid)
+        if not (0 <= index < len(current)):
+            return None
+        removed = current.pop(index)
+        if current:
+            self.api_keys[pid] = current
+            self.active_key_index[pid] = int(self.active_key_index.get(pid, 0) or 0) % len(current)
+        else:
+            self.api_keys.pop(pid, None)
+            self.active_key_index.pop(pid, None)
+        return removed
+
+    def rotate_api_key(
+        self,
+        provider: str | None = None,
+        exhausted_keys: set[str] | None = None,
+    ) -> tuple[str, int, int] | None:
+        """
+        Advance to the next non-exhausted API key for `provider`.
+        Returns (new_key, prev_index_1based, new_index_1based) or None if no usable alternate key exists.
+        """
+        pid = (provider or self.provider).lower()
+        keys = self.keys_for(pid)
+        if len(keys) <= 1:
+            return None
+        cur_idx = self.key_index_for(pid)
+        exhausted = exhausted_keys or set()
+        for offset in range(1, len(keys)):
+            cand_idx = (cur_idx + offset) % len(keys)
+            cand_key = keys[cand_idx]
+            if cand_key not in exhausted:
+                self.active_key_index[pid] = cand_idx
+                # Persist rotated active index if keys are saved on device
+                if pid in self.api_keys:
+                    save_config(self)
+                return cand_key, cur_idx + 1, cand_idx + 1
+        return None
 
     def auto_save_active_key(self) -> bool:
         """
-        Automatically persist an active API key discovered via env var
-        (COHERE_API_KEY / GEMINI_API_KEY) to this device (chmod 0600)
-        so the user doesn't have to re-enter it on future runs.
-        Returns True if a new key was saved.
+        Automatically persist API keys discovered via environment variables
+        (single or comma-separated for instant rotation!) to this device (chmod 0600).
+        Returns True if any new key was saved.
         """
         changed = False
-        env_co = os.environ.get("COHERE_API_KEY", "").strip()
-        env_ge = os.environ.get("GEMINI_API_KEY", "").strip()
-        if not self.cohere_api_key and env_co:
-            self.cohere_api_key = env_co
-            changed = True
-        if not self.gemini_api_key and env_ge:
-            self.gemini_api_key = env_ge
-            changed = True
+        cmap = load_custom_providers()
+        all_pids: list[str] = list(BUILTIN_PROVIDERS.keys()) + [p for p in cmap.keys() if p not in BUILTIN_PROVIDERS]
+        for pid in all_pids:
+            env_name = provider_env_var(pid, custom_map=cmap)
+            env_val = os.environ.get(env_name, "").strip()
+            if not env_val:
+                continue
+            added = self.add_api_keys(pid, env_val)
+            if added > 0:
+                changed = True
         if changed:
             save_config(self)
         return changed
 
-    def to_dict(self) -> dict:
-        data = asdict(self)
-        return data
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
     @classmethod
-    def from_dict(cls, raw: dict) -> "DysFuncConfig":
+    def from_dict(cls, raw: dict[str, Any]) -> "DysFuncConfig":
         perms_raw = raw.get("permissions", {})
         if not isinstance(perms_raw, dict):
             perms_raw = {}
@@ -146,9 +441,59 @@ class DysFuncConfig:
             write=bool(perms_raw.get("write", True)),
             admin=bool(perms_raw.get("admin", False)),
         )
-        provider = str(raw.get("provider", "cohere")).lower()
-        if provider not in ("cohere", "gemini"):
-            provider = "cohere"
+        provider = str(raw.get("provider", "cohere")).strip().lower() or "cohere"
+
+        # Migrate multi-key dictionary + legacy single-key fields seamlessly
+        api_keys: dict[str, list[str]] = {}
+        raw_keys_map = raw.get("api_keys")
+        if isinstance(raw_keys_map, dict):
+            for k, v in raw_keys_map.items():
+                pid = str(k).strip().lower()
+                if isinstance(v, list):
+                    deduped = _split_keys(",".join(str(x) for x in v if x))
+                elif isinstance(v, str):
+                    deduped = _split_keys(v)
+                else:
+                    deduped = []
+                if pid and deduped:
+                    api_keys[pid] = deduped
+
+        # Legacy single-key fields from v2.0–v2.2
+        for pid, legacy_field in (("cohere", "cohere_api_key"), ("gemini", "gemini_api_key")):
+            legacy_val = str(raw.get(legacy_field, "")).strip()
+            if legacy_val:
+                existing = api_keys.get(pid, [])
+                for lk in _split_keys(legacy_val):
+                    if lk not in existing:
+                        existing.append(lk)
+                api_keys[pid] = existing
+
+        # Active key indices
+        active_key_index: dict[str, int] = {}
+        raw_idx_map = raw.get("active_key_index")
+        if isinstance(raw_idx_map, dict):
+            for k, v in raw_idx_map.items():
+                pid = str(k).strip().lower()
+                try:
+                    active_key_index[pid] = max(0, int(v))
+                except (TypeError, ValueError):
+                    active_key_index[pid] = 0
+
+        # Models map + legacy cohere_model / gemini_model migration
+        models: dict[str, str] = {}
+        raw_models = raw.get("models")
+        if isinstance(raw_models, dict):
+            for k, v in raw_models.items():
+                pid = str(k).strip().lower()
+                ms = str(v).strip()
+                if pid and ms:
+                    models[pid] = ms
+        for pid, legacy_field in (("cohere", "cohere_model"), ("gemini", "gemini_model")):
+            if pid not in models:
+                lv = str(raw.get(legacy_field, "")).strip()
+                if lv:
+                    models[pid] = lv
+
         try:
             retention = max(0, int(raw.get("retention_days", 3)))
         except (TypeError, ValueError):
@@ -157,19 +502,23 @@ class DysFuncConfig:
             last_check = float(raw.get("last_update_check", 0.0))
         except (TypeError, ValueError):
             last_check = 0.0
+
         show_thinking = bool(raw.get("show_thinking", True))
-        thinking_mode = str(raw.get("thinking_mode", "dropdown" if show_thinking else "hidden")).lower()
-        if thinking_mode not in ("dropdown", "expanded", "hidden"):
-            thinking_mode = "dropdown" if show_thinking else "hidden"
+        raw_mode = str(raw.get("thinking_mode", "compact" if show_thinking else "off")).lower()
+        mode_aliases = {"dropdown": "compact", "hidden": "off", "disabled": "off"}
+        thinking_mode = mode_aliases.get(raw_mode, raw_mode)
+        if thinking_mode not in ("compact", "stream", "expanded", "off"):
+            thinking_mode = "compact" if show_thinking else "off"
+
         raw_folders = raw.get("default_folders", [])
         folders = [str(f) for f in raw_folders if str(f).strip()] if isinstance(raw_folders, list) else []
+
         return cls(
             provider=provider,
-            cohere_api_key=str(raw.get("cohere_api_key", "")),
-            cohere_model=str(raw.get("cohere_model", "command-a-03-2025")) or "command-a-03-2025",
-            gemini_api_key=str(raw.get("gemini_api_key", "")),
-            gemini_model=str(raw.get("gemini_model", "gemini-helium")) or "gemini-helium",
-            show_thinking=(thinking_mode != "hidden"),
+            api_keys=api_keys,
+            active_key_index=active_key_index,
+            models=models,
+            show_thinking=(thinking_mode != "off"),
             thinking_mode=thinking_mode,
             default_workspace=str(raw.get("default_workspace", "")),
             default_folders=folders,
@@ -189,10 +538,10 @@ def mask_key(key: str) -> str:
         return "(not set)"
     if len(k) <= 8:
         return "•" * len(k)
-    return f"{k[:4]}{'•' * min(12, len(k) - 8)}{k[-4:]}"
+    return f"{k[:4]}{'•' * min(10, len(k) - 8)}{k[-4:]}"
 
 
-def _secure_write_json(path: Path, payload: dict | list) -> None:
+def _secure_write_json(path: Path, payload: dict[str, Any] | list[Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -201,12 +550,12 @@ def _secure_write_json(path: Path, payload: dict | list) -> None:
     except OSError:
         pass
     os.replace(tmp, path)
-    # If invoked via sudo, chown config dir/file back to the real human user so non-sudo works later
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         _user, _home, uid = get_real_user_info()
         if uid is not None and uid != 0:
             try:
                 import pwd
+
                 gid = pwd.getpwuid(uid).pw_gid
                 os.chown(path.parent, uid, gid)
                 os.chown(path, uid, gid)
@@ -233,6 +582,40 @@ def save_config(cfg: DysFuncConfig) -> Path:
     return path
 
 
+def load_models_cache(provider: str) -> list[tuple[str, str]]:
+    """Load previously fetched live models for offline fallback."""
+    path = get_models_cache_path()
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            entries = raw.get(provider.lower(), {}).get("models", [])
+            if isinstance(entries, list):
+                return [(str(item[0]), str(item[1])) for item in entries if isinstance(item, (list, tuple)) and len(item) >= 2]
+    except (OSError, json.JSONDecodeError):
+        pass
+    return []
+
+
+def save_models_cache(provider: str, models: list[tuple[str, str]]) -> None:
+    """Cache live fetched models with a timestamp so offline selection still works smoothly."""
+    path = get_models_cache_path()
+    cache: dict[str, Any] = {}
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cache = raw
+        except (OSError, json.JSONDecodeError):
+            cache = {}
+    cache[provider.lower()] = {
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+        "models": [[mid, desc] for mid, desc in models],
+    }
+    _secure_write_json(path, cache)
+
+
 def load_jobs() -> list[dict]:
     path = get_jobs_path()
     if not path.exists():
@@ -254,7 +637,6 @@ def register_job(root: Path, action_count: int, retention_days: int, has_redo: b
     now = datetime.now()
     expires_at = (now + timedelta(days=retention_days)).isoformat(timespec="seconds") if retention_days > 0 else ""
     root_str = str(root.resolve())
-    # Deduplicate same root entry with latest timestamp
     jobs = [j for j in jobs if j.get("root") != root_str]
     jobs.append({
         "root": root_str,
@@ -277,6 +659,7 @@ def prune_expired_jobs(now_dt: datetime | None = None) -> int:
     Note: never deletes actual user files!
     """
     import shutil
+
     now = now_dt or datetime.now()
     jobs = load_jobs()
     if not jobs:

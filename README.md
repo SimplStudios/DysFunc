@@ -8,11 +8,11 @@
  |____/ \__, |___/ |_|   \__,_|_| |_|\___|
         |___/
 
-  Welcome to DysFunc!  v2.1.1 · Linux CLI
+  Welcome to DysFunc!  v2.3.2 · Linux CLI
   Organize your digital life
 ```
 
-A lightweight, **Linux-only** terminal file manager, organizer, and AI coding agent built strictly with Python 3's standard library (zero external dependencies). Choose **Manual Mode** or **Automatic (DysFunc AI Agent)** powered by your own **Cohere** or **Google Gemini** API key.
+A lightweight, **Linux-only** file organizer & **completely free, open-source Claude Code alternative** built strictly with Python 3's standard library (zero subscriptions, zero external pip packages). Its core mission stays organizing your digital life—drives, MP3 players, duplicates, numbering, and cleanups—plus an AI terminal agent powered by **Cohere**, **Google Gemini**, **Groq**, **OpenRouter**, or **any custom OpenAI-compatible provider** (Ollama, LM Studio, Mistral, DeepSeek, etc.).
 
 ## Quick Install (Linux only)
 
@@ -28,24 +28,29 @@ curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.s
 
 > On most Linux distros, `sudo` strips `~/.local/bin` via `secure_path`. Use `sudo ~/.local/bin/dysfunc` for `--user` / `pipx` installs, or install system-wide with the main command above. Run `hash -r` if your shell cached an old lookup.
 
-## DysFunc AI Agent (v2.1.1)
+## What's New in v2.3.2
+
+- **Groq, OpenRouter & Custom Providers (`.md`):** Use Groq, OpenRouter (free models bubbled to the top!), or any OpenAI-compatible server (Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek) via **`~/.config/dysfunc/PROVIDERS.md`**. Tutorial: [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md).
+- **Live Model Fetching (no stale hardcoded lists):** `/model` queries each provider's real `/models` endpoint with keyword search/filtering and offline caching (`models_cache.json`).
+- **API Key Rotation:** Add multiple API keys per provider (or comma-separated env vars). When a key hits HTTP 429 or runs out of tokens/quota, DysFunc rotates to the next backup key and retries automatically.
+- **Cleaner Provider & Key Settings:** Streamlined `dysfunc settings`, plus `/provider` and `/keys` right inside AI chat.
+- **9 New AI Tools:** `folder_tree`, `compare_folders`, `symlink_info`, `system_snapshot`, `diff_files`, `move_or_copy`, `archive_files`, `extract_archive` (with zip-slip protection), and `replace_in_files` (with `dry_run` + Undo/Redo snapshots).
+
+## DysFunc AI Agent
 
 Launch `dysfunc` and pick **Automatic (AI)**, or run:
 
 ```bash
 dysfunc ai
-dysfunc settings     # Keys, models, default folders, thinking dropdown, perms, retention, updates
+dysfunc settings     # Providers, key ring, live models, folders, thinking, perms, updates
 ```
 
-- **Create & edit anything:** Create any file type (code, configs, scripts with `+x`, Markdown, HTML, SVG, or binary via base64), scaffold folders in batches, patch files surgically, and edit metadata (`mtime`/`atime`, POSIX `chmod`, and **MP3 ID3v2.3 tags**).
-- **Default coding folders:** Save your favorite workspace(s) in `dysfunc settings` or `/workspace`.
-- **Agent skills:** Built-in skills plus custom `.md` skills in `~/.config/dysfunc/skills/` (`/skills`).
-- **Undo & Redo receipts:** `.dysfunc-undo.json` and `.dysfunc-redo.json` track **previous → current file sizes** and exact byte snapshots in `.dysfunc-history/`. If the AI makes a mistake, it apologizes and rolls back immediately. *(System files cannot be undone by DysFunc — use **Timeshift** on Linux for system rollbacks.)*
-- **Thinking dropdown:** Collapsed `▸ Thought` bar by default; expand/collapse any thought with `/think` (or switch to `expanded` / `hidden`).
-- **Providers:** Cohere (`command-a-03-2025`, `command-a-reasoning-08-2025`, `command-r-plus-08-2024`, `command-r-08-2024`) & Google Gemini (`gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`) — plus custom model IDs.
-- **Permissions:** `Open` (ON), `Read` (ON), `Write` (ON), `Admin` (**OFF by default**; AI stays extra cautious with system files even when ON without spamming warnings on everyday tasks).
-- **Auto-saved API keys:** Keys entered once or read from `COHERE_API_KEY` / `GEMINI_API_KEY` are saved automatically to this device (`chmod 0600`).
-- Full documentation: [`docs/AI_GUIDE.md`](docs/AI_GUIDE.md)
+- **Persistent `MEMORY.md` & `PREFERENCES.md`:** Remembers your OS, projects, folders, tone, humor, and habits across sessions.
+- **Clean thinking controls:** Sleek one-line toggle by default (`▸ thought #1 · 2.1s`), **live stream**, **expanded**, or **`off`** (saves tokens!).
+- **Real terminal Markdown:** Renders **`**bold**`**, *`*italic*`*, `` `inline code` ``, headings, and fenced code blocks cleanly.
+- **Undo & Redo receipts:** `.dysfunc-undo.json` and `.dysfunc-redo.json` track **previous → current file sizes** with exact byte snapshots in `.dysfunc-history/`. *(System files cannot be undone by DysFunc — use **Timeshift** on Linux.)*
+- **Granular permissions:** `Open` (ON), `Read` (ON), `Write` (ON), `Admin` (**OFF by default**).
+- Documentation: [`docs/AI_GUIDE.md`](docs/AI_GUIDE.md) · [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md)
 
 ## Commands (`dysfunc help`)
 
@@ -54,8 +59,8 @@ dysfunc help                   # Full command overview
 dysfunc help <command>         # Examples for any command (e.g. ai, rm, music, undo, redo)
 dysfunc                        # Choose Manual wizard or Automatic (AI) mode
 dysfunc manual                 # Jump straight into the 3-phase wizard
-dysfunc ai                     # Interactive AI agent (Cohere / Gemini)
-dysfunc settings               # Keys, models, default folders, thinking, perms, updates
+dysfunc ai                     # Interactive AI agent (Cohere / Gemini / Groq / OpenRouter / custom)
+dysfunc settings               # Providers, key rotation, live models, folders, perms, updates
 dysfunc update                 # Check & auto-update from GitHub
 dysfunc jobs [--prune]         # Recent undo/redo receipts & retention countdown (1–5+ days)
 dysfunc rm ...                 # Single, bulk, pattern, ext, size, age, empty, --all, -i

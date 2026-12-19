@@ -730,7 +730,6 @@ class DysFuncTests(unittest.TestCase):
         self.assertIn("Admin=OFF", prompt)
         self.assertIn("cooperative", prompt.lower())
         self.assertIn("end_conversation", prompt)
-        self.assertNotIn("claude", prompt.lower())
 
         # Mock Cohere 2-round tool loop (thinking + tool_plan + tool_call -> final reply)
         co_calls: list[dict] = []
@@ -774,7 +773,7 @@ class DysFuncTests(unittest.TestCase):
         self.assertEqual(reply, "Found song.mp3 in your folder!")
         self.assertFalse(ended)
         self.assertEqual(len(co_calls), 2)
-        self.assertIn("Thought", buf.getvalue())
+        self.assertIn("thought", buf.getvalue().lower())
         self.assertIn("/think", buf.getvalue())
         self.assertIn("list_directory", buf.getvalue())
 
@@ -865,7 +864,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("2.1.1", buf_v.getvalue())
+            self.assertIn("2.3.2", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1124,24 +1123,30 @@ class DysFuncTests(unittest.TestCase):
                 else:
                     os.environ["COHERE_API_KEY"] = old_co
 
-            # Thinking dropdown modes
+            # Thinking modes: compact (one-line, zero box clutter), stream, expanded, off
             secret_thought = "Line one secret thought\nLine two detail"
             b_drop = io.StringIO()
             with redirect_stdout(b_drop):
-                render_thinking_block(secret_thought, Style(enabled=False), mode="dropdown", duration_sec=1.2, thought_index=1)
-            self.assertIn("▸ Thought #1", b_drop.getvalue())
+                render_thinking_block(secret_thought, Style(enabled=False), mode="compact", duration_sec=1.2, thought_index=1)
+            self.assertIn("▸ thought #1", b_drop.getvalue())
+            self.assertNotIn("╭─", b_drop.getvalue())
             self.assertIn("/think", b_drop.getvalue())
             self.assertNotIn("Line one secret thought", b_drop.getvalue())
+
+            b_stream = io.StringIO()
+            with redirect_stdout(b_stream):
+                render_thinking_block(secret_thought, Style(enabled=False), mode="stream", duration_sec=1.2, thought_index=2)
+            self.assertIn("Line one secret thought", b_stream.getvalue())
 
             b_exp = io.StringIO()
             with redirect_stdout(b_exp):
                 render_thinking_block(secret_thought, Style(enabled=False), mode="expanded", duration_sec=1.2, thought_index=1)
-            self.assertIn("▾ Thought #1", b_exp.getvalue())
+            self.assertIn("▾ thought #1", b_exp.getvalue())
             self.assertIn("Line one secret thought", b_exp.getvalue())
 
             b_hid = io.StringIO()
             with redirect_stdout(b_hid):
-                render_thinking_block(secret_thought, Style(enabled=False), mode="hidden", duration_sec=1.2, thought_index=1)
+                render_thinking_block(secret_thought, Style(enabled=False), mode="off", duration_sec=1.2, thought_index=1)
             self.assertEqual(b_hid.getvalue(), "")
 
             # Interactive toggle helper expands thought #1 then collapses it
@@ -1150,10 +1155,426 @@ class DysFuncTests(unittest.TestCase):
             with redirect_stdout(b_tog):
                 open_thinking_dropdown(history, Style(enabled=False), arg="1")
             self.assertTrue(history[0]["expanded"])
-            self.assertIn("▾ Thought #1", b_tog.getvalue())
+            self.assertIn("▾ thought #1", b_tog.getvalue())
             with redirect_stdout(io.StringIO()):
                 open_thinking_dropdown(history, Style(enabled=False), arg="1")
             self.assertFalse(history[0]["expanded"])
+        finally:
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+    def test_v22_markdown_memory_preferences_thinking_off_and_limits(self) -> None:
+        from dysfunc_cli.ai_agent import build_system_prompt
+        from dysfunc_cli.ai_providers import (
+            QuotaExhaustedError,
+            RateLimitError,
+            _classify_http_error,
+            call_cohere,
+            call_gemini,
+        )
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.config import DysFuncConfig
+        from dysfunc_cli.markdown_render import render_markdown
+
+        # 1. Real ANSI Markdown rendering (**bold**, *italic*, `code`, headings, code block)
+        styled = "\n".join(render_markdown(
+            "# Title\nHere is **bold** and *italic* and `**literal**`\n```py\nx = 1\n```",
+            Style(enabled=True),
+            indent="",
+        ))
+        self.assertIn("\033[1mbold\033[22m", styled)
+        self.assertIn("\033[3mitalic\033[23m", styled)
+        self.assertIn("**literal**", styled)  # ** inside inline code stays literal!
+        self.assertIn("x = 1", styled)
+
+        # 2. Persistent MEMORY.md (global + workspace) & PREFERENCES.md tools
+        cfg_dir = self.tmp / "cfg_v22"
+        ws = self.tmp / "ws_v22"
+        ws.mkdir()
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            cfg = DysFuncConfig(default_workspace=str(ws), thinking_mode="off")
+            r_m, _ = execute_tool("update_memory", {"content": "- User runs Linux Mint 22.3 (Zena)."}, cfg)
+            self.assertTrue(r_m["ok"])
+            r_wm, _ = execute_tool(
+                "update_memory",
+                {"scope": "workspace", "workspace": str(ws), "content": "- Keep MP3 width 3 digits."},
+                cfg,
+            )
+            self.assertTrue(r_wm["ok"])
+            r_p, _ = execute_tool("update_preferences", {"content": "- Be witty and drop customer-service tone."}, cfg)
+            self.assertTrue(r_p["ok"])
+
+            self.assertIn("Linux Mint 22.3", execute_tool("read_memory", {}, cfg)[0]["content"])
+            self.assertIn("witty", execute_tool("read_preferences", {}, cfg)[0]["content"])
+
+            sp = build_system_prompt(cfg, ws)
+            self.assertIn("Linux Mint 22.3", sp)
+            self.assertIn("Keep MP3 width 3 digits.", sp)
+            self.assertIn("witty", sp)
+            self.assertIn("Claude Code alternative", sp)
+
+            # 3. thinking_enabled=False disables thinking on Cohere & Gemini payloads
+            seen_co: list[dict] = []
+            call_cohere(
+                "k",
+                "command-a-reasoning-08-2025",
+                [{"role": "user", "content": "hi"}],
+                http_post=lambda u, h, p, t: (seen_co.append(p) or {"message": {"content": [{"type": "text", "text": "ok"}]}}),
+                thinking_enabled=False,
+            )
+            self.assertEqual(seen_co[0]["thinking"], {"type": "disabled"})
+
+            seen_ge: list[dict] = []
+            call_gemini(
+                "k",
+                "gemini-helium",
+                "sys",
+                [{"role": "user", "parts": [{"text": "hi"}]}],
+                http_post=lambda u, h, p, t: (seen_ge.append(p) or {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}),
+                thinking_enabled=False,
+            )
+            self.assertFalse(seen_ge[0]["generationConfig"]["thinkingConfig"]["includeThoughts"])
+
+            # 4. Rate-limit & quota error classification
+            self.assertIsInstance(_classify_http_error(429, "too many requests", ""), RateLimitError)
+            self.assertIsInstance(_classify_http_error(402, "insufficient credits", ""), QuotaExhaustedError)
+            self.assertIsInstance(_classify_http_error(403, "Quota exceeded for token limit", ""), QuotaExhaustedError)
+        finally:
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+    def test_v232_custom_providers_key_rotation_and_live_models(self) -> None:
+        import io
+        import json
+        import stat as _stat
+        from contextlib import redirect_stdout
+        from dysfunc_cli.ai_agent import run_ai_turn
+        from dysfunc_cli.ai_providers import (
+            RateLimitError,
+            call_custom,
+            call_groq,
+            call_openrouter,
+            fetch_models,
+        )
+        from dysfunc_cli.config import (
+            DysFuncConfig,
+            get_config_path,
+            load_config,
+            load_models_cache,
+            save_models_cache,
+        )
+        from dysfunc_cli.custom_providers import (
+            CustomProvider,
+            ensure_providers_md,
+            get_providers_md_path,
+            load_custom_providers,
+            save_custom_provider,
+        )
+
+        cfg_dir = self.tmp / "cfg_v232"
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        old_groq = os.environ.get("GROQ_API_KEY")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            # 1. Starter PROVIDERS.md created with commented examples (zero active until uncommented)
+            md_path = ensure_providers_md()
+            self.assertTrue(md_path.exists())
+            self.assertEqual(load_custom_providers(), {})
+
+            # Save two custom providers & verify round-trip + overwrite update
+            save_custom_provider(CustomProvider(
+                id="ollama",
+                name="Ollama Local",
+                base_url="http://localhost:11434/v1/",
+                auth_required=False,
+            ))
+            save_custom_provider(CustomProvider(
+                id="mistral",
+                name="Mistral Cloud",
+                base_url="https://api.mistral.ai/v1",
+                env_key="MISTRAL_API_KEY",
+                default_model="mistral-small-latest",
+                auth_required=True,
+            ))
+            save_custom_provider(CustomProvider(
+                id="ollama",
+                name="Ollama Updated",
+                base_url="http://127.0.0.1:11434/v1",
+                auth_required=False,
+            ))
+            loaded = load_custom_providers()
+            self.assertIn("ollama", loaded)
+            self.assertIn("mistral", loaded)
+            self.assertEqual(loaded["ollama"].name, "Ollama Updated")
+            self.assertEqual(loaded["ollama"].normalized_base_url, "http://127.0.0.1:11434/v1")
+            self.assertFalse(loaded["ollama"].auth_required)
+            self.assertEqual(get_providers_md_path(), md_path)
+
+            # 2. Legacy single-key migration + multi-key ring + comma-separated env auto-save
+            legacy = DysFuncConfig.from_dict({
+                "provider": "cohere",
+                "cohere_api_key": "legacy_co_1",
+                "cohere_model": "command-a-03-2025",
+                "gemini_api_key": "legacy_ge_1",
+                "gemini_model": "gemini-helium",
+            })
+            self.assertEqual(legacy.keys_for("cohere"), ["legacy_co_1"])
+            self.assertEqual(legacy.model_for("cohere"), "command-a-03-2025")
+            self.assertEqual(legacy.keys_for("gemini"), ["legacy_ge_1"])
+            self.assertEqual(legacy.model_for("gemini"), "gemini-helium")
+
+            os.environ["GROQ_API_KEY"] = "gsk_env_1, gsk_env_2, gsk_env_3"
+            self.assertTrue(legacy.auto_save_active_key())
+            reloaded = load_config()
+            self.assertEqual(reloaded.keys_for("groq"), ["gsk_env_1", "gsk_env_2", "gsk_env_3"])
+            self.assertEqual(_stat.S_IMODE(get_config_path().stat().st_mode), 0o600)
+            self.assertEqual(reloaded.remove_api_key("groq", 2), "gsk_env_3")
+            self.assertEqual(len(reloaded.saved_keys_for("groq")), 2)
+
+            # Models cache round-trip
+            save_models_cache("groq", [("llama-3.3-70b-versatile", "Meta · 128k ctx")])
+            self.assertEqual(load_models_cache("groq"), [("llama-3.3-70b-versatile", "Meta · 128k ctx")])
+
+            # 3. Live fetch_models across ALL 5 providers
+            def _mock_get(url: str, headers: dict, timeout: float) -> dict:
+                if "cohere.com" in url:
+                    return {"models": [{"name": "command-live-1", "context_length": 128000, "features": ["tools", "reasoning"]}]}
+                if "generativelanguage.googleapis.com" in url:
+                    return {"models": [
+                        {"name": "models/gemini-live-1", "displayName": "Gemini Live", "inputTokenLimit": 1000000, "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/embed-only", "supportedGenerationMethods": ["embedContent"]},
+                    ]}
+                if "groq.com" in url:
+                    return {"data": [{"id": "groq-live-1", "owned_by": "Groq", "context_window": 131072}]}
+                if "openrouter.ai" in url:
+                    return {"data": [
+                        {"id": "paid/model-a", "name": "Paid A", "context_length": 64000, "pricing": {"prompt": "0.001", "completion": "0.002"}},
+                        {"id": "free/model-z", "name": "Free Z", "context_length": 128000, "pricing": {"prompt": "0", "completion": "0"}},
+                    ]}
+                return {"data": [{"id": "qwen2.5-coder:7b", "owned_by": "ollama"}]}
+
+            co_m = fetch_models("cohere", api_key="k", http_get=_mock_get)
+            self.assertEqual(co_m[0][0], "command-live-1")
+            self.assertIn("reasoning", co_m[0][1])
+
+            ge_m = fetch_models("gemini", api_key="k", http_get=_mock_get)
+            self.assertEqual([m[0] for m in ge_m], ["gemini-live-1"])
+
+            gr_m = fetch_models("groq", api_key="k", http_get=_mock_get)
+            self.assertEqual(gr_m[0][0], "groq-live-1")
+
+            or_m = fetch_models("openrouter", http_get=_mock_get)
+            # Free model bubbled to the top!
+            self.assertEqual(or_m[0][0], "free/model-z")
+            self.assertTrue(or_m[0][1].startswith("FREE"))
+
+            cu_m = fetch_models("ollama", base_url="http://localhost:11434/v1", http_get=_mock_get)
+            self.assertEqual(cu_m[0][0], "qwen2.5-coder:7b")
+
+            # 4. OpenAI-compatible chat calls (Groq, OpenRouter, Custom w/ reasoning_content & tool_calls)
+            seen_headers: list[dict] = []
+
+            def _mock_oai_post(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                seen_headers.append({"url": url, "headers": headers})
+                return {
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "reasoning_content": "Let me inspect quickly.",
+                            "content": "Done!",
+                            "tool_calls": [{
+                                "id": "tc_1",
+                                "type": "function",
+                                "function": {"name": "system_snapshot", "arguments": json.dumps({})},
+                            }],
+                        }
+                    }]
+                }
+
+            r_gr = call_groq("gk", "groq-live-1", [{"role": "user", "content": "hi"}], http_post=_mock_oai_post)
+            self.assertEqual(r_gr.thinking, "Let me inspect quickly.")
+            self.assertEqual(r_gr.tool_calls[0].name, "system_snapshot")
+            self.assertEqual(seen_headers[-1]["url"], "https://api.groq.com/openai/v1/chat/completions")
+
+            r_or = call_openrouter("ok", "free/model-z", [{"role": "user", "content": "hi"}], http_post=_mock_oai_post)
+            self.assertEqual(r_or.text, "Done!")
+            self.assertEqual(seen_headers[-1]["headers"].get("X-Title"), "DysFunc")
+
+            r_cu = call_custom("http://localhost:11434/v1", "", "qwen2.5-coder:7b", [{"role": "user", "content": "hi"}], http_post=_mock_oai_post, auth_required=False)
+            self.assertEqual(r_cu.text, "Done!")
+            self.assertNotIn("Authorization", seen_headers[-1]["headers"])
+
+            # 5. Automatic API key rotation inside run_ai_turn
+            rot_cfg = DysFuncConfig(
+                provider="groq",
+                api_keys={"groq": ["bad_key_1", "good_key_2"]},
+                active_key_index={"groq": 0},
+                models={"groq": "groq-live-1"},
+                thinking_mode="off",
+            )
+            used_auths: list[str] = []
+
+            def _rotating_post(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                auth = headers.get("Authorization", "")
+                used_auths.append(auth)
+                if "bad_key_1" in auth:
+                    raise RateLimitError("HTTP 429: tokens per minute exceeded")
+                return {"choices": [{"message": {"role": "assistant", "content": "Rotated cleanly!"}}]}
+
+            buf_rot = io.StringIO()
+            with redirect_stdout(buf_rot):
+                reply, should_exit = run_ai_turn(
+                    rot_cfg,
+                    self.tmp,
+                    "hello",
+                    [],
+                    [],
+                    Style(enabled=False),
+                    http_post=_rotating_post,
+                    openai_messages=[],
+                )
+            self.assertFalse(should_exit)
+            self.assertEqual(reply, "Rotated cleanly!")
+            self.assertEqual(used_auths, ["Bearer bad_key_1", "Bearer good_key_2"])
+            self.assertIn("switched to Key #2", buf_rot.getvalue())
+
+            # All keys exhausted raises RateLimitError cleanly
+            def _all_limited(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                raise RateLimitError("HTTP 429: limit")
+
+            with self.assertRaises(RateLimitError):
+                with redirect_stdout(io.StringIO()):
+                    run_ai_turn(rot_cfg, self.tmp, "again", [], [], Style(enabled=False), http_post=_all_limited, openai_messages=[])
+        finally:
+            if old_groq is None:
+                os.environ.pop("GROQ_API_KEY", None)
+            else:
+                os.environ["GROQ_API_KEY"] = old_groq
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+    def test_v232_nine_new_ai_tools(self) -> None:
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.config import DysFuncConfig
+        from dysfunc_cli.undo import redo_last_undo, rollback_last_run
+
+        ws = self.tmp / "ws_tools_v232"
+        dir_a = ws / "dir_a"
+        dir_b = ws / "dir_b"
+        (dir_a / "sub").mkdir(parents=True)
+        dir_b.mkdir(parents=True)
+        (dir_a / "same.txt").write_text("hello world\n", encoding="utf-8")
+        (dir_b / "same.txt").write_text("hello world\n", encoding="utf-8")
+        (dir_a / "only_a.py").write_text("print('old_token')\n", encoding="utf-8")
+        (dir_a / "sub" / "nested.md").write_text("old_token here\n", encoding="utf-8")
+        (dir_b / "only_b.txt").write_text("extra\n", encoding="utf-8")
+        (dir_a / "diff.txt").write_text("line 1\nline 2\n", encoding="utf-8")
+        (dir_b / "diff.txt").write_text("line 1\nline two\n", encoding="utf-8")
+        os.symlink(dir_a / "missing_file.txt", dir_a / "broken_link")
+
+        cfg_dir = self.tmp / "cfg_tools_v232"
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            cfg = DysFuncConfig(default_workspace=str(ws))
+
+            # 1. folder_tree
+            r_tree, _ = execute_tool("folder_tree", {"path": str(dir_a), "max_depth": 3}, cfg)
+            self.assertTrue(r_tree["ok"])
+            self.assertIn("sub/", r_tree["tree"])
+            self.assertIn("nested.md", r_tree["tree"])
+
+            # 2. compare_folders
+            r_cmp, _ = execute_tool("compare_folders", {"path_a": str(dir_a), "path_b": str(dir_b), "recursive": False}, cfg)
+            self.assertTrue(r_cmp["ok"])
+            self.assertIn("only_a.py", r_cmp["only_in_a"])
+            self.assertIn("only_b.txt", r_cmp["only_in_b"])
+            self.assertEqual(r_cmp["different_sizes"][0]["rel"], "diff.txt")
+
+            # 3. symlink_info
+            r_sym, _ = execute_tool("symlink_info", {"path": str(dir_a), "broken_only": True}, cfg)
+            self.assertTrue(r_sym["ok"])
+            self.assertEqual(r_sym["broken_count"], 1)
+
+            # 4. system_snapshot
+            r_sys, _ = execute_tool("system_snapshot", {"path": str(ws)}, cfg)
+            self.assertTrue(r_sys["ok"])
+            self.assertGreaterEqual(r_sys["cpu_count"], 1)
+            self.assertIn("disk_free", r_sys)
+
+            # 5. diff_files
+            r_dif, _ = execute_tool("diff_files", {"path_a": str(dir_a / "diff.txt"), "path_b": str(dir_b / "diff.txt")}, cfg)
+            self.assertTrue(r_dif["ok"])
+            self.assertFalse(r_dif["identical"])
+            self.assertIn("-line 2", r_dif["diff"])
+            self.assertIn("+line two", r_dif["diff"])
+
+            # 6. move_or_copy (copy + move safety + overwrite=False)
+            copied = ws / "same_copy.txt"
+            r_cp, _ = execute_tool("move_or_copy", {"src": str(dir_a / "same.txt"), "dst": str(copied), "mode": "copy"}, cfg)
+            self.assertTrue(r_cp["ok"])
+            self.assertTrue(copied.exists())
+            r_dup, _ = execute_tool("move_or_copy", {"src": str(dir_a / "same.txt"), "dst": str(copied), "mode": "copy"}, cfg)
+            self.assertFalse(r_dup["ok"])
+
+            moved = ws / "same_moved.txt"
+            r_mv, _ = execute_tool("move_or_copy", {"src": str(copied), "dst": str(moved), "mode": "move"}, cfg)
+            self.assertTrue(r_mv["ok"])
+            self.assertFalse(copied.exists())
+            self.assertTrue(moved.exists())
+
+            # 7. archive_files (.zip) & 8. extract_archive + zip-slip protection
+            arc = ws / "bundle.zip"
+            r_arc, _ = execute_tool("archive_files", {"sources": [str(dir_b)], "output_path": str(arc)}, cfg)
+            self.assertTrue(r_arc["ok"])
+            self.assertTrue(arc.exists())
+
+            out_dir = ws / "extracted"
+            r_ext, _ = execute_tool("extract_archive", {"archive_path": str(arc), "dest_dir": str(out_dir)}, cfg)
+            self.assertTrue(r_ext["ok"])
+            self.assertTrue((out_dir / "dir_b" / "only_b.txt").exists())
+
+            evil_zip = ws / "evil.zip"
+            with zipfile.ZipFile(evil_zip, "w") as zf:
+                zf.writestr("../escape.txt", "boom")
+            r_evil, _ = execute_tool("extract_archive", {"archive_path": str(evil_zip), "dest_dir": str(out_dir)}, cfg)
+            self.assertFalse(r_evil["ok"])
+            self.assertIn("zip-slip", r_evil["error"].lower())
+
+            # 9. replace_in_files dry_run + apply + Undo/Redo
+            r_dry, _ = execute_tool(
+                "replace_in_files",
+                {"path": str(dir_a), "old_text": "old_token", "new_text": "new_token", "dry_run": True},
+                cfg,
+            )
+            self.assertTrue(r_dry["ok"])
+            self.assertEqual(r_dry["files_changed"], 2)
+            self.assertIn("old_token", (dir_a / "only_a.py").read_text(encoding="utf-8"))
+
+            r_rep, _ = execute_tool(
+                "replace_in_files",
+                {"path": str(dir_a), "old_text": "old_token", "new_text": "new_token"},
+                cfg,
+            )
+            self.assertTrue(r_rep["ok"])
+            self.assertEqual(r_rep["total_replacements"], 2)
+            self.assertIn("new_token", (dir_a / "only_a.py").read_text(encoding="utf-8"))
+            self.assertIn("new_token", (dir_a / "sub" / "nested.md").read_text(encoding="utf-8"))
+
+            u_res = rollback_last_run(dir_a)
+            self.assertEqual(u_res.restored, 2)
+            self.assertIn("old_token", (dir_a / "only_a.py").read_text(encoding="utf-8"))
+            rd_res = redo_last_undo(dir_a)
+            self.assertEqual(rd_res.restored, 2)
+            self.assertIn("new_token", (dir_a / "only_a.py").read_text(encoding="utf-8"))
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)

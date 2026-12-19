@@ -172,22 +172,23 @@ COMMAND_HELP_TOPICS: dict[str, tuple[str, list[str], list[str]]] = {
         ["Shows previous → current file sizes and restores `.dysfunc-undo.json`"],
     ),
     "ai": (
-        "Launch DysFunc AI Agent — create any file, edit code & metadata, organize drives.",
+        "Launch DysFunc AI Agent — create files, edit code/metadata, archive, diff & organize drives.",
         [
             "dysfunc ai                              Start AI Agent in default workspace (or cwd)",
             "dysfunc ai -p /path/to/project          Start session pointed at a folder/drive",
             "dysfunc ai \"scaffold a python cli\"      Start with an immediate prompt",
         ],
         [
-            "Providers: Cohere (default) & Google Gemini (bring your own API key)",
-            "Slash cmds: /think, /workspace, /skills, /undo, /redo, /permissions, /model, /settings",
+            "Providers: Cohere, Gemini, Groq, OpenRouter & custom (~/.config/dysfunc/PROVIDERS.md)",
+            "Live models + auto API key rotation! Docs: docs/AI_GUIDE.md & docs/CUSTOM_PROVIDERS.md",
+            "Slash cmds: /provider, /keys, /model, /think, /memory, /prefs, /workspace, /undo, /redo",
             "Permissions: Open (ON), Read (ON), Write (ON), Admin (OFF by default)",
         ],
     ),
     "settings": (
-        "Configure AI provider, API key, model, default folders, thinking dropdown, permissions & updates.",
+        "Configure AI provider, key ring & rotation, live models, default folders, thinking, perms & updates.",
         ["dysfunc settings", "dysfunc config"],
-        ["Stored securely at ~/.config/dysfunc/config.json with mode 0600"],
+        ["Stored securely at ~/.config/dysfunc/config.json (0600) · custom providers in PROVIDERS.md"],
     ),
     "update": (
         "Check GitHub (SimplStudios/DysFunc) for a newer release and auto-update.",
@@ -227,14 +228,14 @@ def render_help(style: Style, topic: str | None = None) -> str:
 
     lines = [
         "",
-        f"  {style.bright_cyan(style.bold('DysFunc'))} {style.dim(f'v{__version__} — {__tagline__} (Linux CLI)')}",
+        f"  {style.bright_cyan(style.bold('DysFunc'))} {style.dim(f'v{__version__} — {__tagline__} · free Claude Code alternative for Linux')}",
         f"  {style.dim('─' * 60)}",
         "",
         f"  {style.bold('Modes & Setup')}",
         f"    {style.cyan('dysfunc')}                Choose Manual wizard or Automatic (AI) mode",
-        f"    {style.cyan('dysfunc ai')}             Launch DysFunc AI Agent (any file, metadata, skills)",
+        f"    {style.cyan('dysfunc ai')}             Launch AI Agent (live models, key rotation, custom .md)",
         f"    {style.cyan('dysfunc manual')}         Jump straight to the 3-phase manual wizard",
-        f"    {style.cyan('dysfunc settings')}       Keys, models, default folders, thinking, perms, updates",
+        f"    {style.cyan('dysfunc settings')}       Providers, key ring, live models, folders, perms, updates",
         f"    {style.cyan('dysfunc update')}         Check & auto-update from GitHub",
         f"    {style.cyan('sudo dysfunc')}           Elevated access for USB/SD/MP3 mounts",
         "",
@@ -260,7 +261,7 @@ def render_help(style: Style, topic: str | None = None) -> str:
         f"    {style.cyan('dysfunc help <cmd>')}     Detailed examples for any command",
         "",
         f"  {style.dim('Global flags: --dry-run · --no-color · -v/--version · -h/--help')}",
-        f"  {style.dim('AI Guide: docs/AI_GUIDE.md · Run `dysfunc help ai` or `dysfunc help rm`.')}",
+        f"  {style.dim('Docs: docs/AI_GUIDE.md · docs/CUSTOM_PROVIDERS.md · Run `dysfunc help ai`.')}",
         "",
     ]
     return "\n".join(lines)

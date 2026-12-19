@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import json
 import os
+import platform
+import shutil
 import subprocess
+import tarfile
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +21,7 @@ from .commands import _parse_ext_list, _quarantine_or_unlink, filter_entries
 from .config import AIPermissions, DysFuncConfig, save_config
 from .declutter import DeclutterOptions, analyze_declutter, apply_declutter
 from .drives import discover_locations
+from .memory import ensure_default_docs, get_memory_path, get_preferences_path, read_doc, update_doc
 from .metadata import apply_file_metadata
 from .organizer import (
     analyze_sequence,
@@ -142,6 +148,60 @@ TOOL_SPECS: list[ToolSpec] = [
             "required": ["path"],
         },
     ),
+    ToolSpec(
+        name="folder_tree",
+        permission="open",
+        description="Render a clean bounded ASCII directory tree (great for exploring projects & folders fast).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Root directory to map."},
+                "max_depth": {"type": "integer", "description": "Max folder depth (default 3, max 6)."},
+                "include_hidden": {"type": "boolean", "description": "Include dotfiles (default false)."},
+                "max_entries": {"type": "integer", "description": "Max items to render (default 150)."},
+            },
+            "required": ["path"],
+        },
+    ),
+    ToolSpec(
+        name="compare_folders",
+        permission="open",
+        description="Compare two folders side-by-side: items only in A, only in B, or with different file sizes.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path_a": {"type": "string", "description": "First folder path."},
+                "path_b": {"type": "string", "description": "Second folder path."},
+                "recursive": {"type": "boolean", "description": "Compare subdirectories recursively (default true)."},
+            },
+            "required": ["path_a", "path_b"],
+        },
+    ),
+    ToolSpec(
+        name="symlink_info",
+        permission="open",
+        description="List symbolic links inside a directory tree and detect broken/dangling symlinks.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "broken_only": {"type": "boolean", "description": "Only return dangling/broken symlinks."},
+            },
+            "required": ["path"],
+        },
+    ),
+    ToolSpec(
+        name="system_snapshot",
+        permission="open",
+        description="Read-only Linux/host snapshot (OS, kernel, arch, CPU cores, Python version, and disk space for a path).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Optional path to measure disk free/used space (defaults to home)."},
+            },
+            "required": [],
+        },
+    ),
     # ── READ tools ────────────────────────────────────────────────────────────
     ToolSpec(
         name="read_file",
@@ -213,6 +273,20 @@ TOOL_SPECS: list[ToolSpec] = [
             "type": "object",
             "properties": {"path": {"type": "string"}},
             "required": ["path"],
+        },
+    ),
+    ToolSpec(
+        name="diff_files",
+        permission="read",
+        description="Show a unified diff between two text files so changes can be reviewed before editing or replacing.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path_a": {"type": "string"},
+                "path_b": {"type": "string"},
+                "context_lines": {"type": "integer", "description": "Context lines around changes (default 3)."},
+            },
+            "required": ["path_a", "path_b"],
         },
     ),
     # ── WRITE tools ───────────────────────────────────────────────────────────
@@ -416,6 +490,68 @@ TOOL_SPECS: list[ToolSpec] = [
         },
     ),
     ToolSpec(
+        name="move_or_copy",
+        permission="write",
+        description="Move or copy a file or folder safely (overwrite=false by default) and record Undo/Redo receipt with sizes.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "src": {"type": "string", "description": "Source file or folder."},
+                "dst": {"type": "string", "description": "Destination file/folder path."},
+                "mode": {"type": "string", "enum": ["move", "copy"], "description": "Default 'move'."},
+                "overwrite": {"type": "boolean", "description": "Overwrite destination if it exists (default false)."},
+                "receipt_root": {"type": "string"},
+            },
+            "required": ["src", "dst"],
+        },
+    ),
+    ToolSpec(
+        name="archive_files",
+        permission="write",
+        description="Create a .zip or .tar.gz archive from one or more files/folders cleanly and record Undo receipt.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "sources": {"type": "array", "items": {"type": "string"}, "description": "Files or folders to pack."},
+                "output_path": {"type": "string", "description": "Destination archive (.zip, .tar.gz, or .tgz)."},
+                "overwrite": {"type": "boolean"},
+            },
+            "required": ["sources", "output_path"],
+        },
+    ),
+    ToolSpec(
+        name="extract_archive",
+        permission="write",
+        description="Safely extract a .zip or .tar.gz archive into a folder with strict zip-slip/path-traversal protection.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "archive_path": {"type": "string"},
+                "dest_dir": {"type": "string"},
+                "dry_run": {"type": "boolean", "description": "List contents without extracting."},
+            },
+            "required": ["archive_path", "dest_dir"],
+        },
+    ),
+    ToolSpec(
+        name="replace_in_files",
+        permission="write",
+        description="Bulk find-and-replace text across matching files in a folder with dry_run and full Undo/Redo byte snapshots.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Folder to scan."},
+                "old_text": {"type": "string"},
+                "new_text": {"type": "string"},
+                "pattern": {"type": "string", "description": "Optional glob pattern like '*.py' or '*.md'."},
+                "ext": {"type": "string", "description": "Optional comma-separated extensions like '.py,.txt'."},
+                "dry_run": {"type": "boolean", "description": "Preview matching files/counts without editing."},
+                "max_files": {"type": "integer", "description": "Safety limit (default 50)."},
+            },
+            "required": ["path", "old_text", "new_text"],
+        },
+    ),
+    ToolSpec(
         name="restore_undo",
         permission="write",
         description=(
@@ -475,6 +611,53 @@ TOOL_SPECS: list[ToolSpec] = [
         permission="none",
         description="List built-in and custom DysFunc AI agent skills available in this session.",
         parameters={"type": "object", "properties": {}, "required": []},
+    ),
+    ToolSpec(
+        name="read_memory",
+        permission="none",
+        description="Read persistent MEMORY.md (global or workspace-local .dysfunc/MEMORY.md).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "enum": ["global", "workspace"]},
+                "workspace": {"type": "string"},
+            },
+            "required": [],
+        },
+    ),
+    ToolSpec(
+        name="update_memory",
+        permission="none",
+        description="Append or replace persistent MEMORY.md with important facts (OS, projects, user context) to remember across sessions.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "content": {"type": "string"},
+                "mode": {"type": "string", "enum": ["append", "replace"]},
+                "scope": {"type": "string", "enum": ["global", "workspace"]},
+                "workspace": {"type": "string"},
+            },
+            "required": ["content"],
+        },
+    ),
+    ToolSpec(
+        name="read_preferences",
+        permission="none",
+        description="Read persistent PREFERENCES.md (tone, humor, formatting, and workflow style preferences).",
+        parameters={"type": "object", "properties": {}, "required": []},
+    ),
+    ToolSpec(
+        name="update_preferences",
+        permission="none",
+        description="Append or replace PREFERENCES.md when the user asks to change your tone, humor, formatting, or default habits.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "content": {"type": "string"},
+                "mode": {"type": "string", "enum": ["append", "replace"]},
+            },
+            "required": ["content"],
+        },
     ),
     # ── ADMIN tool (OFF by default — DANGEROUS) ───────────────────────────────
     ToolSpec(
@@ -853,6 +1036,53 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                     {"name": s.name, "summary": s.summary, "guidance": s.guidance, "source": s.source}
                     for s in skills
                 ],
+            }, False
+
+        if name == "read_memory":
+            ensure_default_docs()
+            scope = "workspace" if args.get("scope") == "workspace" else "global"
+            ws_p = _resolve_user_path(str(args["workspace"])).resolve() if args.get("workspace") else (
+                Path(cfg.default_workspace) if cfg.default_workspace else Path.cwd()
+            )
+            mp = get_memory_path(ws_p, scope=scope)
+            return {"ok": True, "scope": scope, "path": str(mp), "content": read_doc(mp)}, False
+
+        if name == "update_memory":
+            ensure_default_docs()
+            scope = "workspace" if args.get("scope") == "workspace" else "global"
+            ws_p = _resolve_user_path(str(args["workspace"])).resolve() if args.get("workspace") else (
+                Path(cfg.default_workspace) if cfg.default_workspace else Path.cwd()
+            )
+            mp = get_memory_path(ws_p, scope=scope)
+            mode = "replace" if args.get("mode") == "replace" else "append"
+            prev_sz, new_sz = update_doc(mp, str(args["content"]), mode=mode)
+            return {
+                "ok": True,
+                "scope": scope,
+                "path": str(mp),
+                "mode": mode,
+                "prev_size": prev_sz,
+                "new_size": new_sz,
+                "size_summary": format_size_delta(prev_sz, new_sz),
+            }, False
+
+        if name == "read_preferences":
+            ensure_default_docs()
+            pp = get_preferences_path()
+            return {"ok": True, "path": str(pp), "content": read_doc(pp)}, False
+
+        if name == "update_preferences":
+            ensure_default_docs()
+            pp = get_preferences_path()
+            mode = "replace" if args.get("mode") == "replace" else "append"
+            prev_sz, new_sz = update_doc(pp, str(args["content"]), mode=mode)
+            return {
+                "ok": True,
+                "path": str(pp),
+                "mode": mode,
+                "prev_size": prev_sz,
+                "new_size": new_sz,
+                "size_summary": format_size_delta(prev_sz, new_sz),
             }, False
 
         if name == "configure_default_folders":
@@ -1322,6 +1552,408 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 out_rd["timeshift_note"] = TIMESHIFT_NOTE
                 out_rd["system_warnings"] = res.system_warnings
             return out_rd, False
+
+        if name == "folder_tree":
+            p = _resolve_user_path(args["path"])
+            if not p.exists() or not p.is_dir():
+                return {"ok": False, "error": f"Directory not found: {p}"}, False
+            root = p.resolve()
+            max_depth = min(6, max(1, int(args.get("max_depth", 3))))
+            include_hidden = bool(args.get("include_hidden", False))
+            max_entries = min(400, max(10, int(args.get("max_entries", 150))))
+            tree_lines: list[str] = [f"{root.name}/"]
+            count = 0
+            truncated = False
+
+            def _walk_tree(cur: Path, prefix: str, depth: int) -> None:
+                nonlocal count, truncated
+                if depth > max_depth or truncated:
+                    return
+                try:
+                    entries = sorted(os.scandir(cur), key=lambda e: (not e.is_dir(follow_symlinks=False), e.name.casefold()))
+                except OSError:
+                    tree_lines.append(f"{prefix}└── [permission denied]")
+                    return
+                if not include_hidden:
+                    entries = [e for e in entries if not e.name.startswith(".")]
+                for idx_e, entry in enumerate(entries):
+                    if count >= max_entries:
+                        truncated = True
+                        return
+                    is_last = idx_e == len(entries) - 1
+                    branch = "└── " if is_last else "├── "
+                    ext_prefix = "    " if is_last else "│   "
+                    count += 1
+                    if entry.is_symlink():
+                        tree_lines.append(f"{prefix}{branch}{entry.name} -> {os.readlink(entry.path)}")
+                    elif entry.is_dir(follow_symlinks=False):
+                        tree_lines.append(f"{prefix}{branch}{entry.name}/")
+                        if depth < max_depth:
+                            _walk_tree(Path(entry.path), prefix + ext_prefix, depth + 1)
+                    else:
+                        try:
+                            sz = format_bytes(entry.stat(follow_symlinks=False).st_size)
+                        except OSError:
+                            sz = "?"
+                        tree_lines.append(f"{prefix}{branch}{entry.name} ({sz})")
+
+            _walk_tree(root, "", 1)
+            return {
+                "ok": True,
+                "path": str(root),
+                "entries_shown": count,
+                "truncated": truncated,
+                "tree": "\n".join(tree_lines),
+            }, False
+
+        if name == "compare_folders":
+            pa = _resolve_user_path(args["path_a"])
+            pb = _resolve_user_path(args["path_b"])
+            for pp in (pa, pb):
+                if not pp.exists() or not pp.is_dir():
+                    return {"ok": False, "error": f"Directory not found: {pp}"}, False
+            ra, rb = pa.resolve(), pb.resolve()
+            recursive = bool(args.get("recursive", True))
+
+            def _map_dir(root_d: Path) -> dict[str, int]:
+                mapping: dict[str, int] = {}
+                if recursive:
+                    for dirpath, dirnames, filenames in os.walk(root_d):
+                        dirnames[:] = [d for d in sorted(dirnames) if d not in (".dysfunc_trash", ".dysfunc-history")]
+                        for fn in filenames:
+                            fp = Path(dirpath) / fn
+                            rel = fp.relative_to(root_d).as_posix()
+                            try:
+                                mapping[rel] = fp.stat(follow_symlinks=False).st_size
+                            except OSError:
+                                mapping[rel] = -1
+                else:
+                    for entry in os.scandir(root_d):
+                        if entry.is_file(follow_symlinks=False):
+                            try:
+                                mapping[entry.name] = entry.stat(follow_symlinks=False).st_size
+                            except OSError:
+                                mapping[entry.name] = -1
+                return mapping
+
+            map_a = _map_dir(ra)
+            map_b = _map_dir(rb)
+            only_a = sorted(k for k in map_a if k not in map_b)
+            only_b = sorted(k for k in map_b if k not in map_a)
+            size_diff = [
+                {"rel": k, "size_a": map_a[k], "size_b": map_b[k], "summary": format_size_delta(map_a[k], map_b[k])}
+                for k in sorted(map_a)
+                if k in map_b and map_a[k] != map_b[k]
+            ]
+            return {
+                "ok": True,
+                "path_a": str(ra),
+                "path_b": str(rb),
+                "only_in_a_count": len(only_a),
+                "only_in_b_count": len(only_b),
+                "different_size_count": len(size_diff),
+                "identical_size_count": sum(1 for k in map_a if k in map_b and map_a[k] == map_b[k]),
+                "only_in_a": only_a[:50],
+                "only_in_b": only_b[:50],
+                "different_sizes": size_diff[:50],
+            }, False
+
+        if name == "symlink_info":
+            p = _resolve_user_path(args["path"])
+            if not p.exists() or not p.is_dir():
+                return {"ok": False, "error": f"Directory not found: {p}"}, False
+            broken_only = bool(args.get("broken_only", False))
+            links: list[dict[str, Any]] = []
+            for dirpath, dirnames, filenames in os.walk(p.resolve()):
+                for item_name in dirnames + filenames:
+                    fp = Path(dirpath) / item_name
+                    if fp.is_symlink():
+                        target = os.readlink(fp)
+                        broken = not fp.exists()
+                        if broken_only and not broken:
+                            continue
+                        links.append({"path": str(fp), "target": target, "broken": broken})
+                        if len(links) >= 100:
+                            break
+                if len(links) >= 100:
+                    break
+            return {
+                "ok": True,
+                "count": len(links),
+                "broken_count": sum(1 for lk in links if lk["broken"]),
+                "links": links,
+            }, False
+
+        if name == "system_snapshot":
+            target_p = _resolve_user_path(str(args["path"])) if args.get("path") else Path.home()
+            if not target_p.exists():
+                target_p = Path.cwd()
+            du = shutil.disk_usage(target_p)
+            return {
+                "ok": True,
+                "os": platform.platform(),
+                "machine": platform.machine(),
+                "cpu_count": os.cpu_count() or 1,
+                "python": platform.python_version(),
+                "disk_path": str(target_p.resolve()),
+                "disk_total": format_bytes(du.total),
+                "disk_used": format_bytes(du.used),
+                "disk_free": format_bytes(du.free),
+                "disk_used_pct": round((du.used / du.total) * 100, 1) if du.total else 0.0,
+            }, False
+
+        if name == "diff_files":
+            pa = _resolve_user_path(args["path_a"])
+            pb = _resolve_user_path(args["path_b"])
+            for pp in (pa, pb):
+                blocked = _check_path_access(pp, perms, for_write=False)
+                if blocked:
+                    return blocked, False
+                if not pp.exists() or not pp.is_file():
+                    return {"ok": False, "error": f"File not found: {pp}"}, False
+            ctx = min(10, max(0, int(args.get("context_lines", 3))))
+            lines_a = pa.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            lines_b = pb.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            diff_text = "".join(
+                difflib.unified_diff(lines_a, lines_b, fromfile=str(pa), tofile=str(pb), n=ctx)
+            )
+            if len(diff_text) > 20000:
+                diff_text = diff_text[:20000] + "\n...[truncated]"
+            return {
+                "ok": True,
+                "identical": (not diff_text),
+                "size_summary": format_size_delta(pa.stat().st_size, pb.stat().st_size),
+                "diff": diff_text or "(files are identical)",
+            }, False
+
+        if name == "move_or_copy":
+            src = _resolve_user_path(args["src"])
+            dst = _resolve_user_path(args["dst"])
+            if not src.is_absolute() and cfg.default_workspace:
+                src = Path(cfg.default_workspace) / src
+            if not dst.is_absolute() and cfg.default_workspace:
+                dst = Path(cfg.default_workspace) / dst
+            blocked_s = _check_path_access(src, perms, for_write=(args.get("mode", "move") != "copy"))
+            blocked_d = _check_path_access(dst, perms, for_write=True)
+            if blocked_s or blocked_d:
+                return blocked_s or blocked_d, False
+            if not src.exists():
+                return {"ok": False, "error": f"Source not found: {src}"}, False
+            mode = "copy" if str(args.get("mode", "move")).lower() == "copy" else "move"
+            overwrite = bool(args.get("overwrite", False))
+            if dst.exists() and dst.is_dir() and not src.is_dir():
+                dst = dst / src.name
+            if dst.exists() and not overwrite:
+                return {"ok": False, "error": f"Destination already exists and overwrite=False: {dst}"}, False
+            prev_sz = src.stat().st_size if src.is_file() else 0
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            r_root = _resolve_user_path(args["receipt_root"]).resolve() if args.get("receipt_root") else dst.parent.resolve()
+            undo_log = UndoLog(root=r_root)
+            if mode == "move":
+                shutil.move(str(src), str(dst))
+                new_sz = dst.stat().st_size if dst.is_file() else 0
+                undo_log.record("move", src.resolve(), dst.resolve(), prev_size=prev_sz, new_size=new_sz, note="AI move_or_copy (move)")
+            else:
+                if src.is_dir():
+                    if dst.exists() and overwrite:
+                        shutil.rmtree(dst)
+                    shutil.copytree(src, dst)
+                    new_sz = 0
+                    undo_log.record_mkdir(dst.resolve(), note="AI move_or_copy (copy dir)")
+                else:
+                    existed_dst = dst.exists() and dst.is_file()
+                    old_dst_bytes = dst.read_bytes() if existed_dst else None
+                    shutil.copy2(src, dst)
+                    new_bytes = dst.read_bytes()
+                    new_sz = len(new_bytes)
+                    if existed_dst and old_dst_bytes is not None:
+                        undo_log.record_edit(dst.resolve(), old_dst_bytes, new_bytes, note="AI move_or_copy (copy overwrite)")
+                    else:
+                        undo_log.record_create(dst.resolve(), new_sz, note="AI move_or_copy (copy)")
+            undo_log.save(retention_days=cfg.retention_days)
+            return {
+                "ok": True,
+                "mode": mode,
+                "src": str(src),
+                "dst": str(dst.resolve()),
+                "size_summary": format_size_delta(prev_sz, new_sz),
+            }, False
+
+        if name == "archive_files":
+            raw_sources = args.get("sources") or []
+            if not isinstance(raw_sources, list) or not raw_sources:
+                return {"ok": False, "error": "Provide a non-empty list of sources."}, False
+            out_p = _resolve_user_path(args["output_path"])
+            if not out_p.is_absolute() and cfg.default_workspace:
+                out_p = Path(cfg.default_workspace) / out_p
+            blocked_o = _check_path_access(out_p, perms, for_write=True)
+            if blocked_o:
+                return blocked_o, False
+            if out_p.exists() and not bool(args.get("overwrite", False)):
+                return {"ok": False, "error": f"Archive already exists and overwrite=False: {out_p}"}, False
+            resolved_sources: list[Path] = []
+            for rs in raw_sources:
+                sp = _resolve_user_path(str(rs))
+                if not sp.is_absolute() and cfg.default_workspace:
+                    sp = Path(cfg.default_workspace) / sp
+                b_s = _check_path_access(sp, perms, for_write=False)
+                if b_s:
+                    return b_s, False
+                if not sp.exists():
+                    return {"ok": False, "error": f"Source not found: {sp}"}, False
+                resolved_sources.append(sp.resolve())
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            low_name = out_p.name.lower()
+            packed_count = 0
+            if low_name.endswith((".tar.gz", ".tgz")):
+                with tarfile.open(out_p, "w:gz") as tf:
+                    for sp in resolved_sources:
+                        tf.add(sp, arcname=sp.name)
+                        packed_count += 1
+            elif low_name.endswith(".zip"):
+                with zipfile.ZipFile(out_p, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    for sp in resolved_sources:
+                        if sp.is_dir():
+                            for dp, _dns, fns in os.walk(sp):
+                                for fn in fns:
+                                    fp = Path(dp) / fn
+                                    arc = (Path(sp.name) / fp.relative_to(sp)).as_posix()
+                                    zf.write(fp, arcname=arc)
+                                    packed_count += 1
+                        else:
+                            zf.write(sp, arcname=sp.name)
+                            packed_count += 1
+            else:
+                return {"ok": False, "error": "Unsupported archive extension. Use .zip, .tar.gz, or .tgz."}, False
+            sz = out_p.stat().st_size
+            undo_log = UndoLog(root=out_p.parent.resolve())
+            undo_log.record_create(out_p.resolve(), sz, note="AI archive_files")
+            undo_log.save(retention_days=cfg.retention_days)
+            return {
+                "ok": True,
+                "archive_path": str(out_p.resolve()),
+                "items_packed": packed_count,
+                "size_human": format_bytes(sz),
+            }, False
+
+        if name == "extract_archive":
+            arc_p = _resolve_user_path(args["archive_path"])
+            dest_p = _resolve_user_path(args["dest_dir"])
+            if not arc_p.is_absolute() and cfg.default_workspace:
+                arc_p = Path(cfg.default_workspace) / arc_p
+            if not dest_p.is_absolute() and cfg.default_workspace:
+                dest_p = Path(cfg.default_workspace) / dest_p
+            b_a = _check_path_access(arc_p, perms, for_write=False)
+            b_d = _check_path_access(dest_p, perms, for_write=True)
+            if b_a or b_d:
+                return b_a or b_d, False
+            if not arc_p.exists() or not arc_p.is_file():
+                return {"ok": False, "error": f"Archive not found: {arc_p}"}, False
+            dest_root = dest_p.resolve()
+            dry_run = bool(args.get("dry_run", False))
+            low_name = arc_p.name.lower()
+
+            def _is_safe_member(member_name: str) -> bool:
+                if member_name.startswith(("/", "\\")):
+                    return False
+                target = (dest_root / member_name).resolve()
+                try:
+                    target.relative_to(dest_root)
+                    return True
+                except ValueError:
+                    return False
+
+            if low_name.endswith(".zip"):
+                with zipfile.ZipFile(arc_p, "r") as zf:
+                    members = zf.namelist()
+                    unsafe = [m for m in members if not _is_safe_member(m)]
+                    if unsafe:
+                        return {"ok": False, "error": f"Blocked unsafe archive path traversal (zip-slip): {unsafe[0]}"}, False
+                    if dry_run:
+                        return {"ok": True, "dry_run": True, "count": len(members), "members": members[:60]}, False
+                    dest_root.mkdir(parents=True, exist_ok=True)
+                    zf.extractall(dest_root)
+                    return {"ok": True, "dest_dir": str(dest_root), "extracted_count": len(members)}, False
+
+            if low_name.endswith((".tar.gz", ".tgz", ".tar")):
+                with tarfile.open(arc_p, "r:*") as tf:
+                    tmembers = tf.getmembers()
+                    unsafe = [
+                        m.name for m in tmembers
+                        if (not _is_safe_member(m.name)) or m.isdev() or (m.issym() and not _is_safe_member(m.linkname))
+                    ]
+                    if unsafe:
+                        return {"ok": False, "error": f"Blocked unsafe tar member (path traversal/device): {unsafe[0]}"}, False
+                    if dry_run:
+                        return {"ok": True, "dry_run": True, "count": len(tmembers), "members": [m.name for m in tmembers[:60]]}, False
+                    dest_root.mkdir(parents=True, exist_ok=True)
+                    tf.extractall(dest_root, members=tmembers)
+                    return {"ok": True, "dest_dir": str(dest_root), "extracted_count": len(tmembers)}, False
+
+            return {"ok": False, "error": "Unsupported archive format. Use .zip, .tar.gz, .tgz, or .tar."}, False
+
+        if name == "replace_in_files":
+            p = _resolve_user_path(args["path"])
+            if not p.is_absolute() and cfg.default_workspace:
+                p = Path(cfg.default_workspace) / p
+            blocked = _check_path_access(p, perms, for_write=True)
+            if blocked:
+                return blocked, False
+            if not p.exists() or not p.is_dir():
+                return {"ok": False, "error": f"Directory not found: {p}"}, False
+            old_t = str(args["old_text"])
+            new_t = str(args["new_text"])
+            if not old_t:
+                return {"ok": False, "error": "old_text must not be empty."}, False
+            dry_run = bool(args.get("dry_run", False))
+            max_files = min(200, max(1, int(args.get("max_files", 50))))
+            root = p.resolve()
+            idx = fast_scan(root)
+            candidates = filter_entries(
+                idx.files,
+                pattern=args.get("pattern"),
+                exts=_parse_ext_list(args.get("ext")),
+            )
+            undo_log = UndoLog(root=root)
+            changes: list[dict[str, Any]] = []
+            total_replacements = 0
+            for f in candidates:
+                if f.size > 2 * 1024 * 1024:
+                    continue
+                if _check_path_access(f.path, perms, for_write=True):
+                    continue
+                try:
+                    raw = f.path.read_bytes()
+                    if b"\x00" in raw[:1024]:
+                        continue
+                    text = raw.decode("utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                occ = text.count(old_t)
+                if occ == 0:
+                    continue
+                updated = text.replace(old_t, new_t)
+                new_bytes = updated.encode("utf-8")
+                total_replacements += occ
+                changes.append({
+                    "path": str(f.path.resolve()),
+                    "occurrences": occ,
+                    "size_summary": format_size_delta(len(raw), len(new_bytes)),
+                })
+                if not dry_run:
+                    f.path.write_bytes(new_bytes)
+                    undo_log.record_edit(f.path.resolve(), raw, new_bytes, note=f"AI replace_in_files ({occ}x)")
+                if len(changes) >= max_files:
+                    break
+            if not dry_run and undo_log.has_actions:
+                undo_log.save(retention_days=cfg.retention_days)
+            return {
+                "ok": True,
+                "dry_run": dry_run,
+                "files_changed": len(changes),
+                "total_replacements": total_replacements,
+                "changes": changes,
+            }, False
 
         if name == "run_shell_command":
             command = str(args.get("command", "")).strip()

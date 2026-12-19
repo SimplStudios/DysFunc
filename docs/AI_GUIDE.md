@@ -1,6 +1,8 @@
 # DysFunc AI Agent Guide
 
-**DysFunc AI** is a conversational, tool-using Linux coding & file-organizing agent built right into DysFunc v2.1.1 — zero extra pip packages required. It supports both **Cohere** (default) and **Google Gemini** using your own API key (BYO key).
+**DysFunc AI** (v2.3.2) is a conversational, tool-using Linux terminal agent built right into DysFunc — a **completely free, open-source Claude Code alternative** focused on organizing your digital life, with zero extra pip packages required.
+
+It supports **Cohere**, **Google Gemini**, **Groq**, **OpenRouter**, and **any custom OpenAI-compatible provider** (Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek, etc.) with **live model fetching** and **automatic API key rotation**.
 
 ---
 
@@ -10,111 +12,102 @@ Run `dysfunc` and pick **Automatic (AI)**, or jump straight in:
 
 ```bash
 dysfunc ai
-```
-
-By default, `dysfunc ai` opens your configured **default coding workspace** (if set in `dysfunc settings` or `/workspace`), or your current directory:
-
-```bash
 dysfunc ai -p /path/to/project
 dysfunc ai "scaffold a python script and add a README"
 ```
 
 ---
 
-## 2. Default Coding Folders & Agent Skills
+## 2. Providers, Live Model Fetching & Key Rotation
 
-Configure one primary **default coding workspace** plus any number of saved default folders:
+DysFunc **never hardcodes stale model lists**. Whenever you open `/model` (or `dysfunc settings` → **Model Selector**), it queries the provider's live API and caches results in `~/.config/dysfunc/models_cache.json` for offline fallback.
 
-- In settings: `dysfunc settings` → **Default Coding Folders**
-- In AI chat: `/workspace` (or `/ws`)
-- By asking the AI directly (via `configure_default_folders`)
+| Provider | Chat Endpoint | Live Models Endpoint | Env Variable |
+| --- | --- | --- | --- |
+| **Cohere** | `https://api.cohere.com/v2/chat` | `https://api.cohere.com/v1/models?endpoint=chat` | `COHERE_API_KEY` |
+| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` | `https://generativelanguage.googleapis.com/v1beta/models` | `GEMINI_API_KEY` |
+| **Groq** | `https://api.groq.com/openai/v1/chat/completions` | `https://api.groq.com/openai/v1/models` | `GROQ_API_KEY` |
+| **OpenRouter** | `https://openrouter.ai/api/v1/chat/completions` | `https://openrouter.ai/api/v1/models` *(free models bubbled to top!)* | `OPENROUTER_API_KEY` |
+| **Custom (`.md`)** | `{base_url}/chat/completions` | `{base_url}/models` | `env_key` in `PROVIDERS.md` |
 
-### Built-In Agent Skills
-- **`create-any-file`** — Create any file type directly in a folder (code, config, Markdown, HTML, SVG, JSON, shell scripts with `+x`, or binary files via `content_base64`).
-- **`scaffold-project`** — Create nested folder trees and starter files in one single Undo/Redo receipt.
-- **`edit-and-patch`** — Read first, then apply exact edits, line-range replacements, multi-chunk patches, or appends with full before/after snapshots.
-- **`metadata-editor`** — Edit file timestamps (`mtime`/`atime`), POSIX octal permissions (`chmod`), and **MP3 ID3v2.3 tags** (`title`, `artist`, `album`, `track`, `year`, `genre`) using pure Python stdlib.
-- **`safe-rollback`** — If the AI makes a mistake, it sincerely apologizes and immediately rolls back via `.dysfunc-undo.json` (and writes `.dysfunc-redo.json`!).
-- **`mp3-librarian`** — Preserves existing zero-padded numbering (`001 - Mood fr.mp3`), fixes mixed sets, sanitizes FAT32 names, and builds `.m3u` playlists.
+- **Searchable model picker:** Narrow down huge lists (like OpenRouter's 200+ models) by keyword, refresh live anytime, or type a custom model ID.
+- **Custom providers tutorial:** See [`docs/CUSTOM_PROVIDERS.md`](CUSTOM_PROVIDERS.md) to add Ollama, LM Studio, Mistral, Together, DeepSeek, vLLM, or any OpenAI-compatible server via `~/.config/dysfunc/PROVIDERS.md`.
 
-Drop optional custom `.md` skill files in `~/.config/dysfunc/skills/` to extend the agent with your own workflows.
+### Automatic API Key Rotation
+
+Paste multiple keys per provider (either comma-separated in your env var or via `/keys` → **Add API key(s)**). All keys are stored locally in `~/.config/dysfunc/config.json` with **`0600` (owner-only)** permissions.
+
+```bash
+export GROQ_API_KEY="gsk_first_key,gsk_second_key,gsk_third_key"
+dysfunc ai
+```
+
+When a key hits HTTP 429 (rate limit) or HTTP 402/quota exhaustion, DysFunc silently rotates to the next backup key and retries the current turn automatically:
+
+```text
+↻ Key #1 hit rate/token limit — switched to Key #2 automatically.
+```
+
+If all saved keys are depleted, DysFunc reminds you that `dysfunc manual` and all CLI commands work 100% free with zero tokens.
 
 ---
 
-## 3. Undo & Redo Receipts (with Previous & Current File Sizes)
+## 3. Complete AI Tool Suite
 
-Every file creation, directory creation, edit, patch, metadata change, rename, move, and quarantine writes a **`.dysfunc-undo.json`** receipt (plus exact byte snapshots inside `.dysfunc-history/`).
+### Open Tools (`Open` permission — ON by default)
+- `discover_drives`, `list_directory`, `scan_directory`, `find_files`, `disk_stats`, `music_audit`
+- **`folder_tree`** — Bounded ASCII directory tree for fast project overview
+- **`compare_folders`** — Side-by-side comparison (only in A, only in B, size differences)
+- **`symlink_info`** — List symbolic links and catch broken/dangling links
+- **`system_snapshot`** — Read-only OS, kernel, arch, CPU cores, Python version & disk usage
 
-- **Undo:** `dysfunc undo [path]` (or `/undo` in chat) reverses every action in LIFO order, prints **previous → current file sizes**, and writes **`.dysfunc-redo.json`**.
-- **Redo:** `dysfunc redo [path]` (or `/redo` in chat) re-applies the undone run in forward order and restores `.dysfunc-undo.json`.
-- **Inspect:** AI tool `inspect_receipt` previews either `undo` or `redo` receipts with size deltas.
-- **Retention:** Kept for **3 days by default** (configurable **1–5 days**, custom, or **0 = keep forever** via `dysfunc settings`). Check with `dysfunc jobs` or prune expired ones with `dysfunc jobs --prune`. Your actual files are never deleted by retention expiry.
+### Read Tools (`Read` permission — ON by default)
+- `read_file`, `search_text`, `file_info` (inode, mode, magic header, SHA-256, ID3), `find_duplicates`, `check_integrity`, `inspect_trash`, `inspect_receipt`
+- **`diff_files`** — Unified diff between two text files
+
+### Write Tools (`Write` permission — ON by default)
+- `write_file` (any text/code/binary base64/`+x`), `create_directory`, `batch_create_files`, `edit_file`, `patch_file`, `edit_metadata` (timestamps, `chmod`, ID3v2.3 tags)
+- **`move_or_copy`** — Move/copy files or folders safely (`overwrite=false` default) with Undo/Redo receipts
+- **`archive_files`** — Pack `.zip` or `.tar.gz` archives cleanly
+- **`extract_archive`** — Safely extract `.zip` / `.tar.gz` with strict zip-slip/path-traversal protection
+- **`replace_in_files`** — Bulk find-and-replace across matching files with `dry_run` & Undo/Redo byte snapshots
+- `delete_files`, `organize_files`, `sanitize_names`, `prune_empty_dirs`, `create_playlist`, `restore_undo`, `redo_last_undo`
+
+### Admin Tool (`Admin` permission — **OFF by default**)
+- `run_shell_command` & protected Linux system paths *(AI stays extra cautious with system files even when ON without spamming warnings)*
+
+### Memory, Skills & Folders
+- `list_skills`, `configure_default_folders`, `read_memory` / `update_memory` (`MEMORY.md`), `read_preferences` / `update_preferences` (`PREFERENCES.md`), `end_conversation`
 
 > **Important Linux safety note:** System files (`/etc`, `/usr`, `/var`, `/boot`, `/lib`, etc.) **cannot be rolled back by DysFunc Undo**. For Linux system-level rollbacks, install and use **Timeshift** (or Btrfs/ZFS snapshots).
 
 ---
 
-## 4. Thinking Dropdown & Loading Wheel
+## 4. Thinking Modes & Terminal Markdown
 
-By default, thinking renders as a fun, collapsed dropdown bar right above the AI's reply:
+By default, each thought renders as a sleek one-line toggle (no cluttered boxes):
 
 ```text
-╭─ ▸ Thought #1 · 1.4s (4 lines)  [/think to expand] ────╮
-╰─────────────────────────────────────────────────────────╯
+▸ thought #1 · 1.4s (4 lines · /think)
 ```
 
-- Run `/think` (or `/t`) inside chat to open the interactive **arrow-key thinking dropdown** and toggle `▸` ↔ `▾` on any thought from the session.
-- Use `/think latest`, `/think <number>`, or `/think all` for quick peeks.
-- Switch modes anytime with `/think dropdown`, `/think expanded`, or `/think hidden` (or in `dysfunc settings`).
-- A crisp animated **loading wheel** spins while thinking, reading, scanning, hashing, or writing files.
+- `/think compact` — single-line toggle *(default)*
+- `/think stream` — streams thought lines smoothly
+- `/think expanded` — always shows full thought inline
+- `/think off` — hides thoughts and disables reasoning tokens where supported
+- Replies render **`**bold**`**, *`*italic*`*, `` `code` ``, headings, and fenced code blocks cleanly.
 
 ---
 
-## 5. Bring Your Own API Key & Model Selector
+## 5. Slash Commands Inside AI Chat
 
-Open settings anytime with `dysfunc settings` (or `/settings`). Keys are stored in `~/.config/dysfunc/config.json` with **`0600` (owner-only)** permissions — and if you launch with `COHERE_API_KEY` or `GEMINI_API_KEY` in your environment, DysFunc automatically saves it to this device so you don't have to re-enter it.
-
-### Cohere Models
-| Model | Best For |
-| --- | --- |
-| `command-a-03-2025` *(default)* | Flagship multi-step tool calling & intricate reasoning |
-| `command-a-reasoning-08-2025` | Deep thinking blocks & hard problems |
-| `command-r-plus-08-2024` | Long-context file reading & tool use |
-| `command-r-08-2024` | Fast, lightweight tasks |
-| *Custom model ID* | Enter any Cohere model string |
-
-### Gemini Models
-| Model | Best For |
-| --- | --- |
-| `gemini-helium` *(default)* | Fast everyday Q&A, organizing & tool calling |
-| `gemini-4-neon` | Complex reasoning, scripting & multi-step tasks |
-| `gemini-4-carbon` | Deep root-cause reasoning & intricate analysis |
-| `gemini-3.5-flash-lite` | Ultra-lightweight & fast |
-| *Custom model ID* | Enter any Gemini model string |
-
----
-
-## 6. Granular Permissions (Strictly Enforced)
-
-| Permission | Default | What It Controls |
-| --- | --- | --- |
-| **Open** | **ON** | Drives, list dirs, scan, search, disk stats, music audits |
-| **Read** | **ON** | Read files, search text, file info/SHA-256/ID3, dupes, integrity, trash, **inspect receipts** |
-| **Write** | **ON** | Create any file/dir, batch create, edit/patch, **edit metadata**, delete/quarantine, organize, playlists, **undo & redo** |
-| **Admin** | **OFF** | **DANGEROUS:** `run_shell_command` & protected Linux system paths *(extra confirmation required; AI stays extremely cautious on system files even when ON, and only warns when it matters)* |
-
----
-
-## 7. Slash Commands Inside AI Chat
-
-- `/think [N|all|dropdown|expanded|hidden]` — Interactive thinking dropdown & display mode
+- `/provider` — Switch provider (`Cohere`, `Gemini`, `Groq`, `OpenRouter`, or custom `.md`)
+- `/keys` — Manage API key ring, add comma-separated keys & rotate manually
+- `/model` — Fetch & search live models from the active provider
+- `/think [compact|stream|expanded|off|N|all]` — Switch thinking mode or inspect thought #N
+- `/memory [note]` / `/prefs [rule]` — View or append to persistent `MEMORY.md` / `PREFERENCES.md`
 - `/workspace` (alias `/ws`) — Manage default coding workspace & saved folders
-- `/skills` — View built-in and custom agent skills
-- `/undo` / `/redo` — Roll back or re-apply in the active workspace (shows prev → new sizes)
+- `/skills` — List built-in and custom `~/.config/dysfunc/skills/*.md` skills
+- `/undo` / `/redo` — Roll back or re-apply last run (shows previous → current file sizes)
 - `/permissions` — Toggle `Open`, `Read`, `Write`, `Admin` live
-- `/model` — Switch active Cohere or Gemini model
-- `/settings` — Full settings menu
-- `/clear` — Reset conversation & thought history
-- `/help` / `/exit`
-
-And if you tell the AI "goodbye" or "I'm done", it warmly confirms the conversation is over before closing the session.
+- `/settings` / `/clear` / `/help` / `/exit`

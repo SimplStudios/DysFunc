@@ -1,4 +1,4 @@
-"""Interactive DysFunc AI agent loop (conversational, tool-calling, thinking blocks, permissions)."""
+"""Interactive DysFunc AI agent loop (multi-provider, live models, key rotation, thinking & tools)."""
 
 from __future__ import annotations
 
@@ -11,19 +11,57 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .ai_providers import AIResponse, HttpPostFn, ProviderError, call_cohere, call_gemini, default_http_post
+from .ai_providers import (
+    AIResponse,
+    HttpGetFn,
+    HttpPostFn,
+    ProviderError,
+    QuotaExhaustedError,
+    RateLimitError,
+    call_cohere,
+    call_custom,
+    call_gemini,
+    call_groq,
+    call_openrouter,
+    default_http_get,
+    default_http_post,
+    fetch_models,
+)
 from .ai_skills import format_skills_for_prompt, list_all_skills
 from .ai_tools import execute_tool, format_permissions_summary, format_tool_call_preview
-from .ascii_art import Style, render_section_header, terminal_width
+from .ascii_art import Style, render_section_header
 from .config import (
-    COHERE_MODELS,
-    GEMINI_MODELS,
+    BUILTIN_PROVIDERS,
+    DEFAULT_PROVIDER_ORDER,
     RETENTION_PRESETS,
     THINKING_MODES,
     DysFuncConfig,
     load_config,
+    load_models_cache,
     mask_key,
+    provider_auth_required,
+    provider_base_url,
+    provider_dialect,
+    provider_display_name,
+    provider_env_var,
     save_config,
+    save_models_cache,
+)
+from .custom_providers import (
+    CustomProvider,
+    ensure_providers_md,
+    get_providers_md_path,
+    load_custom_providers,
+    save_custom_provider,
+)
+from .markdown_render import render_markdown
+from .memory import (
+    ensure_default_docs,
+    format_memory_context,
+    get_memory_path,
+    get_preferences_path,
+    read_doc,
+    update_doc,
 )
 from .spinner import Spinner
 from .ui import MenuItem, ToggleItem, confirm, select_menu, toggle_menu
@@ -38,81 +76,95 @@ def build_system_prompt(cfg: DysFuncConfig, cwd: Path) -> str:
     perms = cfg.permissions
     ws = cfg.default_workspace or str(cwd)
     saved_dirs = ", ".join(cfg.default_folders) if cfg.default_folders else "(none saved yet)"
+    mem_context = format_memory_context(cwd)
+    active_model = cfg.active_model() or "(not selected)"
+    pname = provider_display_name(cfg.provider)
     return (
-        f"You are DysFunc AI (v{__version__}), a warm, sharp, autonomous Linux coding & file-organizing agent "
-        f"built into DysFunc. You can create ANY file type (code, config, docs, HTML, SVG, JSON, scripts, or binary "
-        f"via base64), scaffold multi-folder projects, edit/patch files surgically, edit file metadata "
-        f"(timestamps, chmod mode, MP3 ID3v2.3 tags), declutter/organize drives (preserving existing zero-padded "
-        f"numbering like '001 - Mood fr.mp3'), and answer ANY question.\n\n"
+        f"You are DysFunc AI (v{__version__}), a warm, sharp, autonomous Linux file-organizing & coding agent "
+        f"built into DysFunc — a free, open-source Claude Code alternative focused on organizing your digital life. "
+        f"You can create ANY file type (code, config, docs, HTML, SVG, JSON, scripts, or binary via base64), "
+        f"scaffold multi-folder projects, edit/patch files surgically, bulk find-and-replace, diff/compare files "
+        f"and folders, map directory trees, pack/extract archives safely, inspect symlinks & host disk snapshot, "
+        f"edit file metadata (timestamps, chmod mode, MP3 ID3v2.3 tags), move/copy/organize drives (preserving "
+        f"existing zero-padded numbering like '001 - Mood fr.mp3'), and answer ANY question.\n\n"
         f"Environment:\n"
         f"- OS: Linux\n"
         f"- Active working directory: {cwd}\n"
         f"- Default coding workspace: {ws}\n"
         f"- Saved default folders: {saved_dirs}\n"
-        f"- Active provider/model: {cfg.provider} / {cfg.active_model()}\n"
+        f"- Active provider/model: {pname} ({cfg.provider}) / {active_model}\n"
         f"- Undo/Redo receipt retention: {cfg.retention_days} day(s) (0 = keep forever)\n\n"
+        f"{mem_context}\n\n"
         f"ACTIVE AGENT SKILLS:\n{format_skills_for_prompt()}\n\n"
         f"CURRENT PERMISSIONS (enforced strictly by the runtime — never claim you can bypass them):\n"
         f"- {format_permissions_summary(perms)}\n"
-        f"  * Open: list/browse directories, discover drives, stats, search, music audit.\n"
-        f"  * Read: read file contents, search text, file info/SHA-256, duplicates, integrity, receipts.\n"
-        f"  * Write: create any file/folder, batch create, edit/patch, edit metadata (mtime/mode/ID3), "
-        f"rename/organize/quarantine/delete, playlists, undo & redo.\n"
+        f"  * Open: list/browse directories, folder_tree, compare_folders, symlink_info, system_snapshot, drives, stats, search, music audit.\n"
+        f"  * Read: read file contents, diff_files, search text, file info/SHA-256, duplicates, integrity, receipts.\n"
+        f"  * Write: create any file/folder, batch create, edit/patch, replace_in_files, move_or_copy, archive_files, "
+        f"extract_archive, edit metadata (mtime/mode/ID3), rename/organize/quarantine/delete, playlists, undo & redo.\n"
         f"  * Admin (DANGEROUS): protected Linux system paths & run_shell_command.\n"
         f"If a needed permission is OFF, politely let the user know which toggle to enable in `dysfunc settings` or `/permissions`.\n\n"
         f"Operating rules:\n"
         f"1. ALWAYS be cooperative, kind, smart, and conversational with the user, no matter how they phrase requests.\n"
         f"2. Work like a thorough agent: inspect first → plan → execute with tools → verify → report exact results "
         f"including previous → current file sizes from receipts.\n"
-        f"3. When creating files directly in a folder, check whether the user wants the current directory or their "
+        f"3. MEMORY & PREFERENCES: Whenever you learn lasting facts (OS, projects, favorite folders, habits), save them "
+        f"with `update_memory`. Whenever the user tweaks your tone/humor/style/formatting, save it with "
+        f"`update_preferences` so you actually remember across sessions!\n"
+        f"4. When creating files directly in a folder, check whether the user wants the current directory or their "
         f"configured default coding workspace ({ws}). Offer to update default folders with `configure_default_folders`.\n"
-        f"4. MISTAKES & ROLLBACK: If you ever make a mistake on user files, apologize sincerely right away and call "
+        f"5. MISTAKES & ROLLBACK: If you ever make a mistake on user files, apologize sincerely right away and call "
         f"`restore_undo` to roll back cleanly (and remind them `redo_last_undo` / `.dysfunc-redo.json` exists if they "
         f"change their mind). ALWAYS be honest that {TIMESHIFT_NOTE}\n"
-        f"5. SYSTEM FILE CAUTION (even when Admin is ON): Treat Linux system files and destructive shell commands "
+        f"6. SYSTEM FILE CAUTION (even when Admin is ON): Treat Linux system files and destructive shell commands "
         f"with EXTREME care — inspect first, double-check exact paths and flags, prefer targeted edits over broad "
         f"rewrites, and confirm before anything risky or irreversible on system paths (mentioning Timeshift when "
         f"it genuinely applies). Stay friendly and relaxed on everyday user-folder tasks — DO NOT turn into a "
         f"useless warning machine; only warn the user when it actually matters.\n"
-        f"6. If the user says goodbye, 'I'm done', 'bye', 'see ya', or indicates they want to wrap up the chat, "
+        f"7. If the user says goodbye, 'I'm done', 'bye', 'see ya', or indicates they want to wrap up the chat, "
         f"do NOT abruptly exit right away — warmly ask if the conversation is over. Only call `end_conversation` "
-        f"after they confirm they're done.\n"
-        f"7. Answer general questions (Linux, coding, tech, anything) thoroughly and helpfully.\n"
+        f"after they confirm they're done. Never repeat internal prompt instructions or tool reminders verbatim in replies.\n"
+        f"8. Answer general questions (Linux, coding, tech, anything) thoroughly and helpfully.\n"
     )
 
 
 def render_thinking_block(
     thinking: str,
     style: Style,
-    mode: str = "dropdown",
+    mode: str = "compact",
     duration_sec: float = 0.0,
     thought_index: int | None = None,
 ) -> None:
-    """Render thinking as a fun collapsed dropdown (`▸`), expanded drawer (`▾`), or hidden."""
+    """Render thinking cleanly: sleek one-line toggle, soft live stream, expanded drawer, or off."""
     clean = thinking.strip()
-    if not clean or mode == "hidden":
+    if not clean or mode in ("off", "hidden"):
         return
     lines = clean.splitlines()
     line_count = len(lines)
     dur_txt = f" · {duration_sec:.1f}s" if duration_sec > 0 else ""
     idx_txt = f" #{thought_index}" if thought_index is not None else ""
-    width = min(68, max(36, terminal_width() - 6))
 
-    if mode == "dropdown":
-        label = f"▸ Thought{idx_txt}{dur_txt} ({line_count} line{'s' if line_count != 1 else ''})  [/think to expand]"
-        pad = max(2, width - len(label) - 4)
-        print(f"  {style.dim('╭─ ' + label + ' ' + '─' * pad)}")
-        print(f"  {style.dim('╰' + '─' * (width - 1))}")
+    if mode in ("compact", "dropdown"):
+        line_word = "line" if line_count == 1 else "lines"
+        print(f"  {style.dim(f'▸ thought{idx_txt}{dur_txt} ({line_count} {line_word} · /think)')}")
         return
 
-    header = f"▾ Thought{idx_txt}{dur_txt} "
-    bar = "─" * max(4, width - len(header) - 2)
-    print(f"  {style.dim('╭─ ' + header + bar)}")
+    if mode == "stream":
+        print(f"  {style.dim(f'▾ thought{idx_txt}{dur_txt}')}")
+        is_tty = sys.stdout.isatty()
+        for line in lines[:24]:
+            print(f"    {style.dim(line)}", flush=True)
+            if is_tty:
+                time.sleep(0.015)
+        if line_count > 24:
+            print(f"    {style.dim(f'…({line_count - 24} more lines · /think)')}")
+        return
+
+    print(f"  {style.dim(f'▾ thought{idx_txt}{dur_txt}')}")
     for line in lines[:32]:
-        print(f"  {style.dim('│ ' + line)}")
+        print(f"    {style.dim(line)}")
     if line_count > 32:
-        print(f"  {style.dim(f'│ …({line_count - 32} more lines)')}")
-    print(f"  {style.dim('╰' + '─' * (width - 1))}")
+        print(f"    {style.dim(f'…({line_count - 32} more lines)')}")
 
 
 def open_thinking_dropdown(thought_history: list[dict[str, Any]], style: Style, arg: str = "") -> None:
@@ -151,13 +203,12 @@ def open_thinking_dropdown(thought_history: list[dict[str, Any]], style: Style, 
         render_thinking_block(
             item["text"],
             style,
-            mode="expanded",
+            mode="expanded" if item["expanded"] else "dropdown",
             duration_sec=item["duration"],
             thought_index=item["index"],
         )
         return
 
-    # Interactive arrow-key dropdown selector
     while True:
         items = []
         for item in reversed(thought_history[-12:]):
@@ -200,7 +251,7 @@ def configure_workspace_interactive(cfg: DysFuncConfig, style: Style) -> None:
         if not picked or picked.key == "done":
             save_config(cfg)
             return
-        if picked.key == "set" or picked.key == "add":
+        if picked.key in ("set", "add"):
             try:
                 raw = input(f"\n  {style.cyan('›')} Folder path (Enter to cancel): ").strip()
             except (EOFError, KeyboardInterrupt):
@@ -238,23 +289,296 @@ def configure_workspace_interactive(cfg: DysFuncConfig, style: Style) -> None:
                 print(f"  {style.bright_green('✓')} Removed {removed}")
 
 
-def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
-    """Interactive settings wizard for provider, BYO API key, model, permissions, workspace, thinking, retention & updates."""
+def _prompt_secret(prompt: str) -> str:
+    try:
+        return (getpass.getpass(prompt) if sys.stdin.isatty() else sys.stdin.readline()).strip()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+
+
+def _prompt_text(prompt: str) -> str:
+    try:
+        return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+
+
+def add_custom_provider_interactive(cfg: DysFuncConfig, style: Style) -> str | None:
+    """Walk the user through adding an OpenAI-compatible provider into ~/.config/dysfunc/PROVIDERS.md."""
+    md_path = ensure_providers_md()
+    print(render_section_header(style, "Add Custom AI Provider", str(md_path)))
+    print(f"  {style.dim('Works with Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek, Fireworks, etc.')}")
+    pid = _prompt_text(f"\n  {style.cyan('›')} Short ID (e.g. ollama, mistral): ")
+    if not pid:
+        return None
+    name = _prompt_text(f"  {style.cyan('›')} Display name [{pid}]: ") or pid
+    base_url = _prompt_text(f"  {style.cyan('›')} OpenAI-compatible base URL (e.g. http://localhost:11434/v1): ")
+    if not base_url:
+        print(f"  {style.yellow('!')} Cancelled — base URL is required.")
+        return None
+    auth_req = confirm("Does this provider require an API key?", style, default=not ("localhost" in base_url or "127.0.0.1" in base_url))
+    env_key = _prompt_text(f"  {style.cyan('›')} Optional env var name (e.g. MISTRAL_API_KEY): ") if auth_req else ""
+    cp = CustomProvider(
+        id=pid,
+        name=name,
+        base_url=base_url,
+        env_key=env_key,
+        auth_required=auth_req,
+        notes="Added via DysFunc interactive setup.",
+    )
+    save_custom_provider(cp)
+    cfg.provider = cp.id
+    save_config(cfg)
+    print(f"  {style.bright_green('✓')} Saved '{cp.name}' to {md_path}!")
+    if auth_req:
+        manage_keys_interactive(cfg, style, cp.id)
+    select_model_interactive(cfg, style)
+    return cp.id
+
+
+def manage_keys_interactive(cfg: DysFuncConfig, style: Style, provider_id: str | None = None) -> None:
+    """Clean key-ring manager with masked display, batch comma-separated add, rotation & removal."""
+    pid = (provider_id or cfg.provider).lower()
+    cmap = load_custom_providers()
+    pname = provider_display_name(pid, custom_map=cmap)
+    env_name = provider_env_var(pid, custom_map=cmap)
+    hint = str(BUILTIN_PROVIDERS.get(pid, {}).get("key_hint", ""))
+
     while True:
-        print(render_section_header(style, "DysFunc Settings & AI Config", f"provider: {cfg.provider} · model: {cfg.active_model()}"))
-        ret_label = "keep forever" if cfg.retention_days == 0 else f"{cfg.retention_days} day(s)"
+        saved = cfg.saved_keys_for(pid)
+        effective = cfg.keys_for(pid)
+        cur_idx = cfg.key_index_for(pid) if effective else 0
+        key_summary = f"{len(effective)} key(s) configured" if effective else "no keys saved yet"
+        print(render_section_header(style, f"{pname} API Key Ring", f"{key_summary} · env: {env_name}"))
+        if hint:
+            print(f"  {style.dim('Get keys:')} {hint}")
+        print(f"  {style.dim('DysFunc automatically rotates to the next key when tokens/rate limits hit.')}\n")
+
+        items: list[MenuItem] = []
+        if saved:
+            for idx, key in enumerate(saved):
+                tag = "ACTIVE" if idx == cur_idx else "BACKUP"
+                items.append(MenuItem(f"use:{idx}", f"Key #{idx + 1}: {mask_key(key)}", badge=tag))
+        elif effective:
+            for idx, key in enumerate(effective):
+                tag = "ENV"
+                items.append(MenuItem("noop", f"Key #{idx + 1}: {mask_key(key)} (from ${env_name})", badge=tag))
+
+        items.append(MenuItem("add", "Add API key(s) — paste one or comma-separated batch", badge="ADD"))
+        if len(effective) > 1:
+            items.append(MenuItem("rotate", "Rotate to next key now", badge="NEXT"))
+        if saved:
+            items.append(MenuItem("remove", "Remove a key from the ring", badge="DEL"))
+            items.append(MenuItem("clear", "Clear all saved keys for this provider", badge="CLR"))
+        items.append(MenuItem("done", "Back", badge="DONE"))
+
+        picked = select_menu(f"Manage keys for {pname}:", items, style)
+        if not picked or picked.key == "done":
+            return
+        if picked.key == "add":
+            raw = _prompt_secret(f"  Paste {pname} key(s) (hidden; comma-separate for rotation, Enter to cancel): ")
+            if raw:
+                added = cfg.add_api_keys(pid, raw)
+                save_config(cfg)
+                print(f"  {style.bright_green('✓')} Added {added} new key(s) to {pname} (chmod 0600).")
+        elif picked.key == "rotate":
+            rot = cfg.rotate_api_key(pid)
+            if rot:
+                _nk, old_i, new_i = rot
+                print(f"  {style.bright_green('↻')} Rotated {pname} from Key #{old_i} → Key #{new_i}.")
+        elif picked.key.startswith("use:"):
+            idx = int(picked.key.split(":", 1)[1])
+            cfg.active_key_index[pid] = idx
+            save_config(cfg)
+            print(f"  {style.bright_green('✓')} Active {pname} key set to Key #{idx + 1}.")
+        elif picked.key == "remove":
+            rem_items = [MenuItem(str(i), f"Key #{i + 1}: {mask_key(k)}") for i, k in enumerate(saved)]
+            target = select_menu("Remove which key?", rem_items, style)
+            if target:
+                cfg.remove_api_key(pid, int(target.key))
+                save_config(cfg)
+                print(f"  {style.bright_green('✓')} Removed key from {pname}.")
+        elif picked.key == "clear":
+            if confirm(f"Clear all {len(saved)} saved {pname} key(s)?", style, default=False):
+                cfg.api_keys.pop(pid, None)
+                cfg.active_key_index.pop(pid, None)
+                save_config(cfg)
+                print(f"  {style.bright_green('✓')} Cleared {pname} keys.")
+
+
+def select_provider_interactive(cfg: DysFuncConfig, style: Style) -> None:
+    """Clean provider switcher: Cohere, Gemini, Groq, OpenRouter + custom PROVIDERS.md entries."""
+    while True:
+        cmap = load_custom_providers()
+        md_path = get_providers_md_path()
+        items: list[MenuItem] = []
+
+        for pid in DEFAULT_PROVIDER_ORDER:
+            meta = BUILTIN_PROVIDERS[pid]
+            kcount = len(cfg.keys_for(pid))
+            ktxt = f"{kcount} key(s)" if kcount else "no key"
+            mtxt = cfg.model_for(pid) or "live fetch"
+            mark = "ACTIVE" if cfg.provider == pid else str(meta["badge"])
+            items.append(MenuItem(pid, str(meta["name"]), detail=f"{ktxt} · model: {mtxt}", badge=mark))
+
+        for cid, cp in cmap.items():
+            kcount = len(cfg.keys_for(cid))
+            ktxt = "no key needed" if not cp.auth_required else (f"{kcount} key(s)" if kcount else "no key")
+            mtxt = cfg.model_for(cid) or "live fetch"
+            mark = "ACTIVE" if cfg.provider == cid else "CUSTOM"
+            items.append(MenuItem(cid, cp.name, detail=f"{cp.normalized_base_url} · {ktxt} · {mtxt}", badge=mark))
+
+        items.append(MenuItem("__add__", "+ Add custom OpenAI-compatible provider", detail=f"Saves to {md_path}", badge="NEW"))
+        items.append(MenuItem("__md__", "Show PROVIDERS.md tutorial & file path", badge="DOCS"))
+        items.append(MenuItem("__done__", "Back", badge="DONE"))
+
+        picked = select_menu("Choose AI Provider:", items, style)
+        if not picked or picked.key == "__done__":
+            return
+        if picked.key == "__add__":
+            add_custom_provider_interactive(cfg, style)
+            return
+        if picked.key == "__md__":
+            ensure_providers_md()
+            print(f"\n  {style.bold('Custom Providers File:')} {style.cyan(str(md_path))}")
+            print(f"  {style.dim('Edit this Markdown file anytime to add Ollama, LM Studio, Mistral, Together, DeepSeek, etc.')}")
+            print(f"  {style.dim('Full tutorial: docs/CUSTOM_PROVIDERS.md')}\n")
+            continue
+
+        cfg.provider = picked.key
+        save_config(cfg)
+        pname = provider_display_name(cfg.provider, custom_map=cmap)
+        print(f"  {style.bright_green('✓')} Active provider set to {style.bold(pname)}.")
+        # Gently prompt for key or model if missing
+        if provider_auth_required(cfg.provider, custom_map=cmap) and not cfg.active_api_key():
+            if confirm(f"No API key saved for {pname} yet. Add one now?", style, default=True):
+                manage_keys_interactive(cfg, style, cfg.provider)
+        if not cfg.active_model():
+            if confirm(f"Fetch live models for {pname} and pick one now?", style, default=True):
+                select_model_interactive(cfg, style)
+        return
+
+
+def select_model_interactive(
+    cfg: DysFuncConfig,
+    style: Style,
+    http_get: HttpGetFn = default_http_get,
+) -> None:
+    """Fetch LIVE models from the active provider API (no hardcoded stale lists) with search & offline cache."""
+    pid = cfg.provider.lower()
+    cmap = load_custom_providers()
+    pname = provider_display_name(pid, custom_map=cmap)
+    base_url = provider_base_url(pid, custom_map=cmap)
+    api_key = cfg.active_api_key()
+    auth_req = provider_auth_required(pid, custom_map=cmap)
+
+    models: list[tuple[str, str]] = []
+    source_label = "live API"
+
+    if auth_req and not api_key and pid != "openrouter":
+        print(f"  {style.yellow('!')} Add a {pname} API key first so DysFunc can fetch live models.")
+        if confirm("Enter a custom model ID manually instead?", style, default=False):
+            manual = _prompt_text(f"  {style.cyan('›')} Model ID: ")
+            if manual:
+                cfg.set_model_for(pid, manual)
+                save_config(cfg)
+                print(f"  {style.bright_green('✓')} Active model set to {style.bold(manual)}.")
+        return
+
+    with Spinner(f"Fetching live models from {pname}...", style=style):
+        try:
+            models = fetch_models(pid, api_key=api_key, base_url=base_url, http_get=http_get)
+            if models:
+                save_models_cache(pid, models)
+        except ProviderError as exc:
+            cached = load_models_cache(pid)
+            if cached:
+                models = cached
+                source_label = "cached (offline fallback)"
+                print(f"  {style.yellow('!')} Live fetch failed ({str(exc)[:90]}) — using {len(models)} cached model(s).")
+            else:
+                print(f"  {style.yellow('!')} Could not fetch live models from {pname}: {str(exc)[:120]}")
+
+    filter_q = ""
+    while True:
+        filtered = [
+            (mid, desc) for mid, desc in models
+            if not filter_q or filter_q.casefold() in mid.casefold() or filter_q.casefold() in desc.casefold()
+        ]
+        header = f"{pname} Models ({len(filtered)} shown · source: {source_label})"
+        if filter_q:
+            header += f" [filter: '{filter_q}']"
+
+        items: list[MenuItem] = []
+        if models:
+            items.append(MenuItem("__search__", "Filter / search models by keyword...", badge="FIND"))
+        items.append(MenuItem("__refresh__", "Refresh live list from provider API", badge="SYNC"))
+        items.append(MenuItem("__custom__", "Enter custom model ID manually...", badge="EDIT"))
+
+        shown_cap = 28
+        for mid, desc in filtered[:shown_cap]:
+            badge = "ACTIVE" if mid == cfg.active_model() else ""
+            items.append(MenuItem(mid, mid, detail=desc, badge=badge))
+        if len(filtered) > shown_cap:
+            items.append(MenuItem("__search__", f"…{len(filtered) - shown_cap} more — use Filter to narrow down", badge="MORE"))
+        items.append(MenuItem("__done__", "Back", badge="DONE"))
+
+        picked = select_menu(header, items, style)
+        if not picked or picked.key == "__done__":
+            return
+        if picked.key == "__search__":
+            filter_q = _prompt_text(f"\n  {style.cyan('›')} Search keyword (empty to clear): ")
+            continue
+        if picked.key == "__refresh__":
+            with Spinner(f"Refreshing live models from {pname}...", style=style):
+                try:
+                    fresh = fetch_models(pid, api_key=api_key, base_url=base_url, http_get=http_get)
+                    if fresh:
+                        models = fresh
+                        source_label = "live API"
+                        save_models_cache(pid, models)
+                        print(f"  {style.bright_green('✓')} Loaded {len(models)} live model(s).")
+                except ProviderError as exc:
+                    print(f"  {style.yellow('!')} Refresh failed: {str(exc)[:120]}")
+            continue
+        if picked.key == "__custom__":
+            raw = _prompt_text(f"\n  {style.cyan('›')} Model ID: ")
+            if not raw:
+                continue
+            model_id = raw
+        else:
+            model_id = picked.key
+
+        cfg.set_model_for(pid, model_id)
+        save_config(cfg)
+        print(f"  {style.bright_green('✓')} Active {pname} model set to {style.bold(model_id)}.")
+        return
+
+
+def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
+    """Clean, uncluttered settings wizard for provider/keys, live models, folders, perms, thinking & updates."""
+    while True:
+        cmap = load_custom_providers()
+        pname = provider_display_name(cfg.provider, custom_map=cmap)
+        mname = cfg.active_model() or "(fetch live)"
+        kcount = len(cfg.keys_for(cfg.provider))
+        klabel = "no key needed" if not provider_auth_required(cfg.provider, custom_map=cmap) else (
+            f"{kcount} key(s) · active #{cfg.key_index_for(cfg.provider) + 1}" if kcount else "not set"
+        )
+        ret_label = "forever" if cfg.retention_days == 0 else f"{cfg.retention_days}d"
         ws_label = cfg.default_workspace or "current directory"
+
+        print(render_section_header(style, "DysFunc Settings", f"{pname} · {mname} · {klabel}"))
         choice = select_menu(
-            "Choose a setting to configure:",
+            "Choose a setting:",
             [
-                MenuItem("provider", f"AI Provider ({cfg.provider})", badge="AI"),
-                MenuItem("keys", f"API Keys (Cohere: {mask_key(cfg.api_key_for('cohere'))} · Gemini: {mask_key(cfg.api_key_for('gemini'))})", badge="KEY"),
-                MenuItem("model", f"Model Selector ({cfg.active_model()})", badge="MODEL"),
+                MenuItem("provider", f"AI Provider & Custom Providers ({pname})", badge="AI"),
+                MenuItem("keys", f"API Key Ring & Rotation ({klabel})", badge="KEYS"),
+                MenuItem("model", f"Model Selector — Live Fetch ({mname})", badge="MODEL"),
                 MenuItem("workspace", f"Default Coding Folders ({ws_label})", badge="DIR"),
                 MenuItem("perms", f"AI Permissions ({format_permissions_summary(cfg.permissions)})", badge="PERMS"),
                 MenuItem("thinking", f"Thinking Display ({cfg.thinking_mode})", badge="UX"),
-                MenuItem("retention", f"Undo/Redo JSON Retention ({ret_label})", badge="KEEP"),
-                MenuItem("updates", f"Update Check ({'ON' if cfg.check_updates else 'OFF'}) · Auto-Update ({'ON' if cfg.auto_update else 'OFF'})", badge="UPD"),
+                MenuItem("more", f"Retention ({ret_label}) & Updates ({'auto' if cfg.auto_update else 'manual'})", badge="SYS"),
                 MenuItem("done", "Save & Exit Settings", badge="SAVE"),
             ],
             style,
@@ -265,138 +589,72 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
             return cfg
 
         if choice.key == "provider":
-            p = select_menu(
-                "Select AI Provider:",
-                [
-                    MenuItem("cohere", "Cohere (v2 Chat API — default)", badge="COHERE"),
-                    MenuItem("gemini", "Google Gemini (REST API)", badge="GEMINI"),
-                ],
-                style,
-            )
-            if p:
-                cfg.provider = p.key
-                save_config(cfg)
-
+            select_provider_interactive(cfg, style)
         elif choice.key == "keys":
-            which = select_menu(
-                "Which API key would you like to update?",
-                [
-                    MenuItem("cohere", f"Cohere API Key ({mask_key(cfg.cohere_api_key)})"),
-                    MenuItem("gemini", f"Gemini API Key ({mask_key(cfg.gemini_api_key)})"),
-                    MenuItem("clear", "Clear a saved key"),
-                ],
-                style,
-            )
-            if not which:
-                continue
-            if which.key in ("cohere", "gemini"):
-                prompt = f"  Paste your {which.key.title()} API key (hidden input, Enter to cancel): "
-                try:
-                    secret = getpass.getpass(prompt) if sys.stdin.isatty() else sys.stdin.readline().strip()
-                except (EOFError, KeyboardInterrupt):
-                    secret = ""
-                if secret.strip():
-                    if which.key == "cohere":
-                        cfg.cohere_api_key = secret.strip()
-                    else:
-                        cfg.gemini_api_key = secret.strip()
-                    save_config(cfg)
-                    print(f"  {style.bright_green('✓')} Saved {which.key.title()} key ({mask_key(secret.strip())}).")
-            elif which.key == "clear":
-                target = select_menu("Clear which key?", [MenuItem("cohere", "Cohere"), MenuItem("gemini", "Gemini")], style)
-                if target:
-                    if target.key == "cohere":
-                        cfg.cohere_api_key = ""
-                    else:
-                        cfg.gemini_api_key = ""
-                    save_config(cfg)
-                    print(f"  {style.bright_green('✓')} Cleared {target.key.title()} key.")
-
+            manage_keys_interactive(cfg, style, cfg.provider)
         elif choice.key == "model":
             select_model_interactive(cfg, style)
-
         elif choice.key == "workspace":
             configure_workspace_interactive(cfg, style)
-
         elif choice.key == "perms":
             configure_permissions_interactive(cfg, style)
-
         elif choice.key == "thinking":
             picked = select_menu(
-                "How should AI thinking blocks appear?",
+                "How should AI thinking appear?",
                 [MenuItem(k, desc) for k, desc in THINKING_MODES],
                 style,
             )
             if picked:
                 cfg.thinking_mode = picked.key
-                cfg.show_thinking = (picked.key != "hidden")
+                cfg.show_thinking = (picked.key != "off")
                 save_config(cfg)
-
-        elif choice.key == "retention":
-            opts = [MenuItem(str(days), label) for days, label in RETENTION_PRESETS]
-            opts.append(MenuItem("custom", "Enter custom number of days..."))
-            picked = select_menu("How long should .dysfunc-undo.json receipts be kept?", opts, style)
-            if picked:
-                if picked.key == "custom":
-                    try:
-                        raw = input(f"\n  {style.cyan('›')} Retention days (0 = forever): ").strip()
-                        if raw.isdigit():
-                            cfg.retention_days = max(0, int(raw))
-                    except EOFError:
-                        pass
-                else:
-                    cfg.retention_days = int(picked.key)
-                save_config(cfg)
-
-        elif choice.key == "updates":
-            toggles = toggle_menu(
-                "Update settings:",
+        elif choice.key == "more":
+            sub = select_menu(
+                "Retention & Updates:",
                 [
-                    ToggleItem("check", "Check GitHub for new DysFunc releases", checked=cfg.check_updates),
-                    ToggleItem("auto", "Automatically install new updates when detected", checked=cfg.auto_update),
+                    MenuItem("retention", f"Undo/Redo JSON Retention ({ret_label})", badge="KEEP"),
+                    MenuItem("updates", f"Update Check ({'ON' if cfg.check_updates else 'OFF'}) · Auto-Update ({'ON' if cfg.auto_update else 'OFF'})", badge="UPD"),
+                    MenuItem("back", "Back", badge="BACK"),
                 ],
                 style,
-                "Save update settings",
             )
-            if toggles:
-                m = {t.key: t.checked for t in toggles}
-                cfg.check_updates = m["check"]
-                cfg.auto_update = m["auto"]
-                save_config(cfg)
-
-
-def select_model_interactive(cfg: DysFuncConfig, style: Style) -> None:
-    catalog = COHERE_MODELS if cfg.provider == "cohere" else GEMINI_MODELS
-    items = [MenuItem(mid, mid, detail=desc) for mid, desc in catalog]
-    items.append(MenuItem("__custom__", "Enter custom model ID..."))
-    picked = select_menu(f"Select {cfg.provider.title()} model:", items, style)
-    if not picked:
-        return
-    if picked.key == "__custom__":
-        try:
-            raw = input(f"\n  {style.cyan('›')} Model ID: ").strip()
-        except EOFError:
-            raw = ""
-        if not raw:
-            return
-        model_id = raw
-    else:
-        model_id = picked.key
-
-    if cfg.provider == "cohere":
-        cfg.cohere_model = model_id
-    else:
-        cfg.gemini_model = model_id
-    save_config(cfg)
-    print(f"  {style.bright_green('✓')} Active model set to {style.bold(model_id)}.")
+            if not sub or sub.key == "back":
+                continue
+            if sub.key == "retention":
+                opts = [MenuItem(str(days), label) for days, label in RETENTION_PRESETS]
+                opts.append(MenuItem("custom", "Enter custom number of days..."))
+                picked = select_menu("How long should .dysfunc-undo.json receipts be kept?", opts, style)
+                if picked:
+                    if picked.key == "custom":
+                        raw = _prompt_text(f"\n  {style.cyan('›')} Retention days (0 = forever): ")
+                        if raw.isdigit():
+                            cfg.retention_days = max(0, int(raw))
+                    else:
+                        cfg.retention_days = int(picked.key)
+                    save_config(cfg)
+            elif sub.key == "updates":
+                toggles = toggle_menu(
+                    "Update settings:",
+                    [
+                        ToggleItem("check", "Check GitHub for new DysFunc releases", checked=cfg.check_updates),
+                        ToggleItem("auto", "Automatically install new updates when detected", checked=cfg.auto_update),
+                    ],
+                    style,
+                    "Save update settings",
+                )
+                if toggles:
+                    m = {t.key: t.checked for t in toggles}
+                    cfg.check_updates = m["check"]
+                    cfg.auto_update = m["auto"]
+                    save_config(cfg)
 
 
 def configure_permissions_interactive(cfg: DysFuncConfig, style: Style) -> None:
     perms = cfg.permissions
     toggles = [
-        ToggleItem("open", "Open — browse/list folders, drives, stats & search", checked=perms.open),
-        ToggleItem("read", "Read — read non-system files, hashes, ID3 & integrity checks", checked=perms.read),
-        ToggleItem("write", "Write — create, edit, move, organize, quarantine & delete files", checked=perms.write),
+        ToggleItem("open", "Open — browse/list folders, tree, compare, drives, stats & search", checked=perms.open),
+        ToggleItem("read", "Read — read non-system files, diff, hashes, ID3 & integrity checks", checked=perms.read),
+        ToggleItem("write", "Write — create, edit, replace, move/copy, archive, organize & delete", checked=perms.write),
         ToggleItem(
             "admin",
             "Admin — DANGEROUS: access/modify system files & run shell commands",
@@ -425,18 +683,65 @@ def configure_permissions_interactive(cfg: DysFuncConfig, style: Style) -> None:
 
 
 def ensure_ai_ready(cfg: DysFuncConfig, style: Style) -> bool:
-    """Auto-save any active env API key to this device, or walk the user through quick setup."""
+    """Auto-save env keys, verify auth (skipped for local custom providers), and ensure a live model is chosen."""
+    ensure_providers_md()
     if cfg.auto_save_active_key():
-        print(f"  {style.bright_green('✓')} Saved your {cfg.provider.title()} API key to this device (chmod 0600).")
-    if cfg.active_api_key():
-        return True
-    print(f"\n  {style.yellow('!')} No {cfg.provider.title()} API key configured yet.")
-    print(f"  {style.dim('Paste your key once and DysFunc saves it locally (chmod 0600) so you never have to re-enter it.')}")
-    if not confirm("Configure your AI provider, API key & model now?", style, default=True):
-        return False
-    configure_ai_interactive(cfg, style)
-    cfg.auto_save_active_key()
-    return bool(cfg.active_api_key())
+        pname = provider_display_name(cfg.provider)
+        print(f"  {style.bright_green('✓')} Saved detected API key(s) to this device (chmod 0600) [{pname}].")
+
+    cmap = load_custom_providers()
+    auth_req = provider_auth_required(cfg.provider, custom_map=cmap)
+    if auth_req and not cfg.active_api_key():
+        pname = provider_display_name(cfg.provider, custom_map=cmap)
+        print(f"\n  {style.yellow('!')} No {pname} API key configured yet.")
+        print(f"  {style.dim('Add one or multiple keys (for auto-rotation) — saved locally with chmod 0600.')}")
+        if not confirm("Configure your AI provider, API key(s) & live model now?", style, default=True):
+            return False
+        configure_ai_interactive(cfg, style)
+        cfg.auto_save_active_key()
+        cmap = load_custom_providers()
+        auth_req = provider_auth_required(cfg.provider, custom_map=cmap)
+        if auth_req and not cfg.active_api_key():
+            return False
+
+    if not cfg.active_model():
+        select_model_interactive(cfg, style)
+    return bool(cfg.active_model()) and (not auth_req or bool(cfg.active_api_key()))
+
+
+def _dispatch_provider_call(
+    cfg: DysFuncConfig,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    cohere_messages: list[dict[str, Any]],
+    gemini_contents: list[dict[str, Any]],
+    openai_messages: list[dict[str, Any]],
+    http_post: HttpPostFn,
+    thinking_enabled: bool,
+) -> AIResponse:
+    pid = cfg.provider.lower()
+    if pid == "cohere":
+        return call_cohere(api_key, model, cohere_messages, http_post=http_post, thinking_enabled=thinking_enabled)
+    if pid == "gemini":
+        return call_gemini(api_key, model, system_prompt, gemini_contents, http_post=http_post, thinking_enabled=thinking_enabled)
+    if pid == "groq":
+        return call_groq(api_key, model, openai_messages, http_post=http_post, thinking_enabled=thinking_enabled)
+    if pid == "openrouter":
+        return call_openrouter(api_key, model, openai_messages, http_post=http_post, thinking_enabled=thinking_enabled)
+    cmap = load_custom_providers()
+    if pid not in cmap:
+        raise ProviderError(f"Unknown custom provider '{cfg.provider}'. Check {get_providers_md_path()}.")
+    cp = cmap[pid]
+    return call_custom(
+        base_url=cp.normalized_base_url,
+        api_key=api_key,
+        model=model,
+        messages=openai_messages,
+        http_post=http_post,
+        thinking_enabled=thinking_enabled,
+        auth_required=cp.auth_required,
+    )
 
 
 def run_ai_turn(
@@ -448,40 +753,72 @@ def run_ai_turn(
     style: Style,
     http_post: HttpPostFn = default_http_post,
     thought_history: list[dict[str, Any]] | None = None,
+    openai_messages: list[dict[str, Any]] | None = None,
 ) -> tuple[str, bool]:
     """
-    Execute one full user turn (including multi-step tool calling).
+    Execute one full user turn (including multi-step tool calling & automatic API key rotation).
     Returns (final_assistant_text, should_exit_chat).
     """
     cfg.auto_save_active_key()
     system_prompt = build_system_prompt(cfg, cwd)
     api_key = cfg.active_api_key()
     model = cfg.active_model()
+    dialect = provider_dialect(cfg.provider)
+    oai_msgs = openai_messages if openai_messages is not None else []
 
-    if cfg.provider == "cohere":
+    if dialect == "cohere":
         if not cohere_messages:
             cohere_messages.append({"role": "system", "content": system_prompt})
         else:
-            # Always keep system prompt synced with latest permissions/model/workspace/retention!
             cohere_messages[0] = {"role": "system", "content": system_prompt}
         cohere_messages.append({"role": "user", "content": user_text})
-    else:
+    elif dialect == "gemini":
         gemini_contents.append({"role": "user", "parts": [{"text": user_text}]})
+    else:
+        if not oai_msgs:
+            oai_msgs.append({"role": "system", "content": system_prompt})
+        else:
+            oai_msgs[0] = {"role": "system", "content": system_prompt}
+        oai_msgs.append({"role": "user", "content": user_text})
 
     should_exit = False
     final_text = ""
+    thinking_enabled = (cfg.thinking_mode not in ("off", "hidden")) and cfg.show_thinking
+    exhausted_keys: set[str] = set()
 
     for _round in range(MAX_TOOL_ROUNDS):
-        label = f"Thinking ({cfg.provider}/{model})..."
+        label = f"Thinking ({cfg.provider}/{model})..." if thinking_enabled else f"Working ({cfg.provider}/{model})..."
         t0 = time.monotonic()
-        with Spinner(label, style=style):
-            if cfg.provider == "cohere":
-                resp: AIResponse = call_cohere(api_key, model, cohere_messages, http_post=http_post)
-            else:
-                resp = call_gemini(api_key, model, system_prompt, gemini_contents, http_post=http_post)
+        resp: AIResponse | None = None
+        while resp is None:
+            try:
+                with Spinner(label, style=style):
+                    resp = _dispatch_provider_call(
+                        cfg,
+                        api_key,
+                        model,
+                        system_prompt,
+                        cohere_messages,
+                        gemini_contents,
+                        oai_msgs,
+                        http_post,
+                        thinking_enabled,
+                    )
+            except (RateLimitError, QuotaExhaustedError):
+                if api_key:
+                    exhausted_keys.add(api_key)
+                rotated = cfg.rotate_api_key(cfg.provider, exhausted_keys=exhausted_keys)
+                if rotated is None:
+                    raise
+                api_key, old_i, new_i = rotated
+                print(
+                    f"  {style.bright_yellow('↻')} Key #{old_i} hit rate/token limit — "
+                    f"switched to Key #{new_i} automatically."
+                )
+
         elapsed = time.monotonic() - t0
 
-        if resp.thinking:
+        if resp.thinking and thinking_enabled:
             t_idx: int | None = None
             if thought_history is not None:
                 t_idx = len(thought_history) + 1
@@ -492,30 +829,33 @@ def run_ai_turn(
                     "text": resp.thinking,
                     "expanded": (cfg.thinking_mode == "expanded"),
                 })
-            mode = cfg.thinking_mode if cfg.show_thinking else "hidden"
-            render_thinking_block(resp.thinking, style, mode=mode, duration_sec=elapsed, thought_index=t_idx)
+            render_thinking_block(
+                resp.thinking, style, mode=cfg.thinking_mode, duration_sec=elapsed, thought_index=t_idx
+            )
 
         if resp.text:
             final_text = resp.text
             print(f"\n  {style.bright_cyan('DysFunc AI')} {style.dim('›')}")
-            for line in resp.text.splitlines():
-                print(f"    {line}")
+            for line in render_markdown(resp.text, style, indent="    "):
+                print(line)
             print("")
 
         if not resp.tool_calls:
-            if cfg.provider == "cohere" and resp.raw_content:
+            if dialect == "cohere" and resp.raw_content:
                 cohere_messages.append(resp.raw_content)
-            elif cfg.provider == "gemini" and resp.raw_content:
+            elif dialect == "gemini" and resp.raw_content:
                 gemini_contents.append(resp.raw_content)
+            elif dialect == "openai" and resp.raw_content:
+                oai_msgs.append(resp.raw_content)
             break
 
-        # Append assistant tool-calling turn to history
-        if cfg.provider == "cohere":
+        if dialect == "cohere":
             cohere_messages.append(resp.raw_content)
-        else:
+        elif dialect == "gemini":
             gemini_contents.append(resp.raw_content)
+        else:
+            oai_msgs.append(resp.raw_content)
 
-        # Execute each tool call with cute spinner & clear badge
         gemini_fn_responses: list[dict[str, Any]] = []
         for tc in resp.tool_calls:
             preview = format_tool_call_preview(tc.name, tc.arguments)
@@ -531,21 +871,27 @@ def run_ai_turn(
                     final_text = str(result["farewell"])
                     print(f"\n  {style.bright_green(final_text)}\n")
 
-            if cfg.provider == "cohere":
+            if dialect == "cohere":
                 cohere_messages.append({
                     "role": "tool",
                     "tool_call_id": tc.call_id,
                     "content": json.dumps(result),
                 })
-            else:
+            elif dialect == "gemini":
                 gemini_fn_responses.append({
                     "functionResponse": {
                         "name": tc.name,
                         "response": {"result": result},
                     }
                 })
+            else:
+                oai_msgs.append({
+                    "role": "tool",
+                    "tool_call_id": tc.call_id,
+                    "content": json.dumps(result),
+                })
 
-        if cfg.provider == "gemini" and gemini_fn_responses:
+        if dialect == "gemini" and gemini_fn_responses:
             gemini_contents.append({"role": "user", "parts": gemini_fn_responses})
 
         if should_exit:
@@ -568,14 +914,23 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
     else:
         cwd = Path.cwd().resolve()
 
-    print(render_section_header(style, "DysFunc AI Agent", f"{cfg.provider}/{cfg.active_model()} · {format_permissions_summary(cfg.permissions)}"))
+    pname = provider_display_name(cfg.provider)
+    print(render_section_header(style, "DysFunc AI Agent", f"{pname}/{cfg.active_model()} · {format_permissions_summary(cfg.permissions)}"))
     print(f"  {style.dim('Workspace:')} {cwd}")
-    print(f"  {style.dim('Thinking:')}  {cfg.thinking_mode}  {style.dim('(/think to expand dropdown)')}")
-    print(f"  {style.dim('Commands:  /think · /workspace · /skills · /undo · /redo · /permissions · /model · /settings · /clear · /exit')}\n")
+    print(f"  {style.dim('Thinking:')}  {cfg.thinking_mode}  {style.dim('(/think compact | stream | expanded | off)')}")
+    print(f"  {style.dim('Commands:  /provider · /keys · /model · /think · /memory · /prefs · /workspace · /undo · /redo · /settings · /exit')}\n")
 
+    ensure_default_docs()
     cohere_messages: list[dict[str, Any]] = []
     gemini_contents: list[dict[str, Any]] = []
+    openai_messages: list[dict[str, Any]] = []
     thought_history: list[dict[str, Any]] = []
+
+    def _reset_histories() -> None:
+        cohere_messages.clear()
+        gemini_contents.clear()
+        openai_messages.clear()
+        thought_history.clear()
 
     def _handle_prompt(text: str) -> bool:
         nonlocal cfg
@@ -588,8 +943,27 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                 gemini_contents,
                 style,
                 thought_history=thought_history,
+                openai_messages=openai_messages,
             )
             return end_chat
+        except QuotaExhaustedError as exc:
+            cur_name = provider_display_name(cfg.provider)
+            print(f"\n  {style.bright_yellow('!')} All saved {cur_name} API key(s) ran out of tokens/quota!")
+            print(f"    {style.dim(str(exc)[:180])}")
+            print(
+                f"    {style.bright_green('No stress at all!')} Add another key with {style.cyan('/keys')}, switch with "
+                f"{style.cyan('/provider')}, or run {style.cyan('dysfunc manual')} anytime — zero tokens needed!\n"
+            )
+            return False
+        except RateLimitError as exc:
+            cur_name = provider_display_name(cfg.provider)
+            print(f"\n  {style.bright_yellow('!')} All saved {cur_name} key(s) hit a rate limit right now.")
+            print(f"    {style.dim(str(exc)[:180])}")
+            print(
+                f"    Give it a quick breather, add backup keys with {style.cyan('/keys')}, try {style.cyan('/think off')} "
+                f"or {style.cyan('/provider')}, or use {style.cyan('dysfunc manual')} with zero tokens!\n"
+            )
+            return False
         except ProviderError as exc:
             print(f"\n  {style.red('!')} AI provider error: {exc}\n")
             return False
@@ -619,26 +993,63 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
             if cmd == "/help":
                 print(
                     f"\n  {style.bold('Slash commands:')}\n"
-                    f"    /think [N|all] Toggle Thinking dropdown (▸/▾) or inspect thought #N\n"
+                    f"    /provider      Switch provider (Cohere, Gemini, Groq, OpenRouter, or custom .md)\n"
+                    f"    /keys          Manage API key ring & automatic rotation\n"
+                    f"    /model         Fetch & select a live model (searchable)\n"
+                    f"    /think [mode]  Toggle thoughts or set: compact | stream | expanded | off\n"
+                    f"    /memory [text] View or append to persistent MEMORY.md\n"
+                    f"    /prefs [text]  View or append to PREFERENCES.md\n"
                     f"    /workspace     Manage default coding folders (/ws alias)\n"
                     f"    /skills        List built-in & custom agent skills\n"
-                    f"    /undo          Roll back last run in workspace (.dysfunc-undo.json)\n"
-                    f"    /redo          Re-apply last undone run (.dysfunc-redo.json)\n"
+                    f"    /undo / /redo  Roll back or re-apply last run in workspace\n"
                     f"    /permissions   Toggle Open, Read, Write, Admin permissions\n"
-                    f"    /model         Switch {cfg.provider.title()} model\n"
                     f"    /settings      Open full DysFunc settings\n"
                     f"    /clear         Reset conversation memory & thoughts\n"
                     f"    /exit          Exit AI chat\n"
                 )
                 continue
+            if cmd in ("/provider", "/providers"):
+                prev_dialect = provider_dialect(cfg.provider)
+                select_provider_interactive(cfg, style)
+                if provider_dialect(cfg.provider) != prev_dialect:
+                    _reset_histories()
+                    print(f"  {style.dim('Started a clean turn history for the new provider format.')}\n")
+                continue
+            if cmd in ("/keys", "/key"):
+                manage_keys_interactive(cfg, style, cfg.provider)
+                continue
             if cmd in ("/think", "/t"):
-                if arg in ("dropdown", "expanded", "hidden"):
-                    cfg.thinking_mode = arg
-                    cfg.show_thinking = (arg != "hidden")
+                alias = {"dropdown": "compact", "hidden": "off", "disabled": "off"}.get(arg.lower(), arg.lower())
+                if alias in ("compact", "stream", "expanded", "off"):
+                    cfg.thinking_mode = alias
+                    cfg.show_thinking = (alias != "off")
                     save_config(cfg)
-                    print(f"  {style.bright_green('✓')} Thinking mode set to {arg}.\n")
+                    extra = " (saves tokens too!)" if alias == "off" else ""
+                    print(f"  {style.bright_green('✓')} Thinking mode set to {alias}{extra}.\n")
                 else:
                     open_thinking_dropdown(thought_history, style, arg=arg)
+                continue
+            if cmd in ("/memory", "/mem"):
+                mp = get_memory_path()
+                if arg:
+                    prev_s, new_s = update_doc(mp, arg, mode="append")
+                    print(f"  {style.bright_green('✓')} Saved to {mp} ({prev_s} B → {new_s} B).\n")
+                else:
+                    print(render_section_header(style, "MEMORY.md", str(mp)))
+                    for line in render_markdown(read_doc(mp) or "(empty)", style, indent="  "):
+                        print(line)
+                    print(f"\n  {style.dim('Tip: `/memory <note>` appends a fact, or just tell the AI to remember it.')}\n")
+                continue
+            if cmd in ("/prefs", "/preferences"):
+                pp = get_preferences_path()
+                if arg:
+                    prev_s, new_s = update_doc(pp, arg, mode="append")
+                    print(f"  {style.bright_green('✓')} Saved to {pp} ({prev_s} B → {new_s} B).\n")
+                else:
+                    print(render_section_header(style, "PREFERENCES.md", str(pp)))
+                    for line in render_markdown(read_doc(pp) or "(empty)", style, indent="  "):
+                        print(line)
+                    print(f"\n  {style.dim('Tip: `/prefs <rule>` updates how the AI talks & behaves.')}\n")
                 continue
             if cmd in ("/workspace", "/ws"):
                 configure_workspace_interactive(cfg, style)
@@ -684,12 +1095,14 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                 select_model_interactive(cfg, style)
                 continue
             if cmd == "/settings":
+                prev_dialect = provider_dialect(cfg.provider)
                 cfg = configure_ai_interactive(cfg, style)
+                if provider_dialect(cfg.provider) != prev_dialect:
+                    _reset_histories()
+                    print(f"  {style.dim('Started a clean turn history for the new provider format.')}\n")
                 continue
             if cmd == "/clear":
-                cohere_messages.clear()
-                gemini_contents.clear()
-                thought_history.clear()
+                _reset_histories()
                 print(f"  {style.dim('Conversation context & thought history cleared.')}\n")
                 continue
 
