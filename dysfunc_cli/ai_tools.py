@@ -7,9 +7,11 @@ import difflib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
+import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -42,7 +44,7 @@ from .polish import (
     generate_m3u_playlists,
     sweep_empty_folders,
 )
-from .scanner import fast_scan
+from .scanner import DATA_DIRNAME, fast_scan
 from .undo import (
     TIMESHIFT_NOTE,
     UndoLog,
@@ -613,6 +615,15 @@ TOOL_SPECS: list[ToolSpec] = [
         parameters={"type": "object", "properties": {}, "required": []},
     ),
     ToolSpec(
+        name="check_permissions",
+        permission="none",
+        description=(
+            "Return the AI's exact LIVE permissions right now (Open, Read, Write, Admin). "
+            "Always call this when the user asks what permissions you have or says they just toggled them."
+        ),
+        parameters={"type": "object", "properties": {}, "required": []},
+    ),
+    ToolSpec(
         name="read_memory",
         permission="none",
         description="Read persistent MEMORY.md (global or workspace-local .dysfunc/MEMORY.md).",
@@ -659,16 +670,51 @@ TOOL_SPECS: list[ToolSpec] = [
             "required": ["content"],
         },
     ),
+    ToolSpec(
+        name="read_docs",
+        permission="none",
+        description=(
+            "Read DysFunc's built-in technical documentation (`TUTORIAL.md`, `AI_GUIDE.md`, or `CUSTOM_PROVIDERS.md`). "
+            "Use this whenever you need exact CLI flags, module internals, receipt schemas, or workflow steps."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "doc": {
+                    "type": "string",
+                    "enum": ["tutorial", "ai_guide", "custom_providers", "list"],
+                    "description": "Which doc to read (default 'tutorial'). Use 'list' to see available docs.",
+                },
+                "query": {"type": "string", "description": "Optional keyword to search matching sections/lines."},
+                "start_line": {"type": "integer", "description": "1-indexed start line (default 1)."},
+                "max_lines": {"type": "integer", "description": "Max lines to return (default 160, max 400)."},
+            },
+            "required": [],
+        },
+    ),
     # ── ADMIN tool (OFF by default — DANGEROUS) ───────────────────────────────
     ToolSpec(
         name="run_shell_command",
         permission="admin",
-        description="DANGEROUS (requires Admin=ON): execute a Linux shell command and return stdout/stderr/exit code.",
+        description=(
+            "DANGEROUS (requires Admin=ON): run ANY Linux terminal command with full output control "
+            "(timeout, env, stdin, ANSI stripping, grep filter, head/tail slicing, merge_stderr, and saving full output to dysfunc-data/)."
+        ),
         parameters={
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "Shell command to execute."},
-                "cwd": {"type": "string", "description": "Optional working directory."},
+                "cwd": {"type": "string", "description": "Working directory (defaults to default_workspace or cwd)."},
+                "timeout": {"type": "integer", "description": "Timeout in seconds (default 30, max 300)."},
+                "env": {"type": "object", "description": "Optional extra environment variables (key: value strings)."},
+                "stdin_text": {"type": "string", "description": "Optional text piped to stdin."},
+                "max_output_chars": {"type": "integer", "description": "Max characters per stream returned (default 12000, max 50000)."},
+                "head_lines": {"type": "integer", "description": "Return only the first N lines after optional grep."},
+                "tail_lines": {"type": "integer", "description": "Return only the last N lines after optional grep (great for logs)."},
+                "grep": {"type": "string", "description": "Optional case-insensitive regex/substring filter applied to output lines."},
+                "strip_ansi": {"type": "boolean", "description": "Strip ANSI color escape codes for clean reading (default true)."},
+                "merge_stderr": {"type": "boolean", "description": "Combine stderr into stdout (default false)."},
+                "save_output_to": {"type": "string", "description": "Optional filename to save full raw output inside dysfunc-data/."},
             },
             "required": ["command"],
         },
@@ -1036,6 +1082,17 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                     {"name": s.name, "summary": s.summary, "guidance": s.guidance, "source": s.source}
                     for s in skills
                 ],
+            }, False
+
+        if name == "check_permissions":
+            return {
+                "ok": True,
+                "open": perms.open,
+                "read": perms.read,
+                "write": perms.write,
+                "admin": perms.admin,
+                "summary": format_permissions_summary(perms),
+                "note": "Users can toggle any of these live mid-chat with `/permissions` or `dysfunc settings`.",
             }, False
 
         if name == "read_memory":
@@ -1955,25 +2012,167 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 "changes": changes,
             }, False
 
+        if name == "read_docs":
+            docs_dir = Path(__file__).resolve().parent.parent / "docs"
+            doc_map = {
+                "tutorial": "TUTORIAL.md",
+                "ai_guide": "AI_GUIDE.md",
+                "custom_providers": "CUSTOM_PROVIDERS.md",
+            }
+            choice = str(args.get("doc", "tutorial")).strip().lower()
+            if choice == "list":
+                available = [
+                    {"id": k, "file": v, "exists": (docs_dir / v).exists()}
+                    for k, v in doc_map.items()
+                ]
+                return {"ok": True, "docs_dir": str(docs_dir), "docs": available}, False
+            fname = doc_map.get(choice, "TUTORIAL.md")
+            target = docs_dir / fname
+            if not target.exists():
+                return {"ok": False, "error": f"Documentation file not found: {target}"}, False
+            text = target.read_text(encoding="utf-8", errors="replace")
+            all_lines = text.splitlines()
+            query = str(args.get("query", "")).strip()
+            if query:
+                ql = query.casefold()
+                hits = []
+                for idx_l, line in enumerate(all_lines, start=1):
+                    if ql in line.casefold():
+                        start_ctx = max(0, idx_l - 2)
+                        end_ctx = min(len(all_lines), idx_l + 3)
+                        hits.append({
+                            "line": idx_l,
+                            "snippet": "\n".join(all_lines[start_ctx:end_ctx]),
+                        })
+                        if len(hits) >= 20:
+                            break
+                return {
+                    "ok": True,
+                    "doc": fname,
+                    "query": query,
+                    "matches": len(hits),
+                    "results": hits,
+                }, False
+            start = max(1, int(args.get("start_line", 1)))
+            max_lines = min(400, max(1, int(args.get("max_lines", 160))))
+            chunk = "\n".join(all_lines[start - 1 : start - 1 + max_lines])
+            if len(chunk) > 24000:
+                chunk = chunk[:24000] + "\n...[truncated]"
+            return {
+                "ok": True,
+                "doc": fname,
+                "total_lines": len(all_lines),
+                "start_line": start,
+                "end_line": min(len(all_lines), start - 1 + max_lines),
+                "content": chunk,
+            }, False
+
         if name == "run_shell_command":
             command = str(args.get("command", "")).strip()
             if not command:
                 return {"ok": False, "error": "Empty command."}, False
-            cwd = str(_resolve_user_path(args["cwd"])) if args.get("cwd") else None
-            proc = subprocess.run(
-                command,
-                shell=True,
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
+            cwd_path = (
+                _resolve_user_path(str(args["cwd"])).resolve()
+                if args.get("cwd")
+                else (Path(cfg.default_workspace).resolve() if cfg.default_workspace and Path(cfg.default_workspace).exists() else Path.cwd().resolve())
             )
+            timeout_s = min(300, max(1, int(args.get("timeout", 30))))
+            max_chars = min(50000, max(200, int(args.get("max_output_chars", 12000))))
+            strip_ansi = bool(args.get("strip_ansi", True))
+            merge_stderr = bool(args.get("merge_stderr", False))
+            grep_pat = str(args.get("grep", "")).strip()
+            head_n = int(args["head_lines"]) if args.get("head_lines") is not None else None
+            tail_n = int(args["tail_lines"]) if args.get("tail_lines") is not None else None
+            stdin_text = str(args["stdin_text"]) if args.get("stdin_text") is not None else None
+
+            run_env = os.environ.copy()
+            extra_env = args.get("env")
+            if isinstance(extra_env, dict):
+                for ek, ev in extra_env.items():
+                    run_env[str(ek)] = str(ev)
+
+            t0 = time.monotonic()
+            try:
+                proc = subprocess.run(
+                    command,
+                    shell=True,
+                    cwd=str(cwd_path),
+                    env=run_env,
+                    input=stdin_text,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+                    text=True,
+                    timeout=timeout_s,
+                    check=False,
+                )
+                timed_out = False
+                rc = proc.returncode
+                raw_out = proc.stdout or ""
+                raw_err = "" if merge_stderr else (proc.stderr or "")
+            except subprocess.TimeoutExpired as exc:
+                timed_out = True
+                rc = -1
+                raw_out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", errors="replace") if exc.stdout else "")
+                raw_err = "" if merge_stderr else (
+                    exc.stderr if isinstance(exc.stderr, str) else (exc.stderr.decode("utf-8", errors="replace") if exc.stderr else "")
+                )
+            elapsed = round(time.monotonic() - t0, 2)
+
+            ansi_re = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+            def _shape_output(raw: str) -> tuple[str, int, bool]:
+                txt = ansi_re.sub("", raw) if strip_ansi else raw
+                lines = txt.splitlines()
+                total_lines = len(lines)
+                if grep_pat:
+                    try:
+                        rx = re.compile(grep_pat, re.IGNORECASE)
+                        lines = [ln for ln in lines if rx.search(ln)]
+                    except re.error:
+                        gl = grep_pat.casefold()
+                        lines = [ln for ln in lines if gl in ln.casefold()]
+                truncated = False
+                if head_n is not None and head_n >= 0:
+                    if len(lines) > head_n:
+                        truncated = True
+                    lines = lines[:head_n]
+                if tail_n is not None and tail_n >= 0:
+                    if len(lines) > tail_n:
+                        truncated = True
+                    lines = lines[-tail_n:] if tail_n > 0 else []
+                joined = "\n".join(lines)
+                if len(joined) > max_chars:
+                    joined = joined[:max_chars] + f"\n...[truncated to {max_chars} chars]"
+                    truncated = True
+                return joined, total_lines, truncated
+
+            saved_path = ""
+            save_name = str(args.get("save_output_to", "")).strip()
+            if save_name:
+                safe_name = Path(save_name).name
+                data_dir = cwd_path / DATA_DIRNAME
+                data_dir.mkdir(parents=True, exist_ok=True)
+                dest_file = data_dir / safe_name
+                content_to_save = raw_out + (f"\n--- STDERR ---\n{raw_err}" if raw_err else "")
+                dest_file.write_text(ansi_re.sub("", content_to_save) if strip_ansi else content_to_save, encoding="utf-8")
+                saved_path = str(dest_file)
+
+            out_txt, out_lines, out_trunc = _shape_output(raw_out)
+            err_txt, err_lines, err_trunc = _shape_output(raw_err)
             return {
-                "ok": proc.returncode == 0,
-                "returncode": proc.returncode,
-                "stdout": proc.stdout[:12000],
-                "stderr": proc.stderr[:6000],
+                "ok": (rc == 0) and (not timed_out),
+                "command": command,
+                "cwd": str(cwd_path),
+                "returncode": rc,
+                "timed_out": timed_out,
+                "elapsed_sec": elapsed,
+                "stdout": out_txt,
+                "stderr": err_txt,
+                "total_stdout_lines": out_lines,
+                "total_stderr_lines": err_lines,
+                "stdout_truncated": out_trunc,
+                "stderr_truncated": err_trunc,
+                "saved_path": saved_path,
             }, False
 
     except Exception as exc:

@@ -29,7 +29,7 @@ from .ai_providers import (
 )
 from .ai_skills import format_skills_for_prompt, list_all_skills
 from .ai_tools import execute_tool, format_permissions_summary, format_tool_call_preview
-from .ascii_art import Style, render_section_header
+from .ascii_art import Style, render_section_header, terminal_width
 from .config import (
     BUILTIN_PROVIDERS,
     DEFAULT_PROVIDER_ORDER,
@@ -92,22 +92,40 @@ def build_system_prompt(cfg: DysFuncConfig, cwd: Path) -> str:
         f"- Active working directory: {cwd}\n"
         f"- Default coding workspace: {ws}\n"
         f"- Saved default folders: {saved_dirs}\n"
+        f"- Dedicated reports & command-output folder: <root>/dysfunc-data/\n"
         f"- Active provider/model: {pname} ({cfg.provider}) / {active_model}\n"
         f"- Undo/Redo receipt retention: {cfg.retention_days} day(s) (0 = keep forever)\n\n"
         f"{mem_context}\n\n"
         f"ACTIVE AGENT SKILLS:\n{format_skills_for_prompt()}\n\n"
-        f"CURRENT PERMISSIONS (enforced strictly by the runtime — never claim you can bypass them):\n"
+        f"CURRENT PERMISSIONS (the USER can change these at ANY time mid-chat with `/permissions` or `dysfunc settings` — "
+        f"updates apply immediately! You just cannot bypass or self-grant them yourself):\n"
         f"- {format_permissions_summary(perms)}\n"
-        f"  * Open: list/browse directories, folder_tree, compare_folders, symlink_info, system_snapshot, drives, stats, search, music audit.\n"
-        f"  * Read: read file contents, diff_files, search text, file info/SHA-256, duplicates, integrity, receipts.\n"
-        f"  * Write: create any file/folder, batch create, edit/patch, replace_in_files, move_or_copy, archive_files, "
-        f"extract_archive, edit metadata (mtime/mode/ID3), rename/organize/quarantine/delete, playlists, undo & redo.\n"
-        f"  * Admin (DANGEROUS): protected Linux system paths & run_shell_command.\n"
-        f"If a needed permission is OFF, politely let the user know which toggle to enable in `dysfunc settings` or `/permissions`.\n\n"
+        f"  * Open: list_directory, scan_directory, find_files, disk_stats, music_audit, discover_drives, folder_tree, compare_folders, symlink_info, system_snapshot.\n"
+        f"  * Read: read_file, search_text, file_info, find_duplicates, check_integrity, inspect_trash, inspect_receipt, diff_files.\n"
+        f"  * Write: write_file, create_directory, batch_create_files, edit_file, patch_file, replace_in_files, move_or_copy, archive_files, extract_archive, edit_metadata, delete_files, organize_files, sanitize_names, prune_empty_dirs, create_playlist, restore_undo, redo_last_undo.\n"
+        f"  * Admin (DANGEROUS): protected Linux system paths & run_shell_command (full output control).\n"
+        f"  * Always available: check_permissions, read_docs, list_skills, configure_default_folders, read_memory, update_memory, read_preferences, update_preferences, end_conversation.\n"
+        f"NEVER claim permissions can't be toggled mid-chat! Whenever the user asks what permissions you have or mentions changing them, "
+        f"ALWAYS call `check_permissions()` first so you report the live truth (don't guess from older messages in history). "
+        f"If a needed permission is OFF, politely let the user know they can toggle it right now with `/permissions`.\n\n"
+        f"Exact Tool-Calling Reference (use these exact parameter names!):\n"
+        f"- check_permissions() — inspect your exact live Open/Read/Write/Admin permissions right now.\n"
+        f"- read_docs(doc='tutorial'|'ai_guide'|'custom_providers'|'list', query=..., start_line=1, max_lines=160) — check DysFunc flags, architecture & recipes anytime.\n"
+        f"- run_shell_command(command=..., cwd=..., timeout=30, env={{}}, stdin_text=..., grep=..., head_lines=..., tail_lines=..., max_output_chars=12000, strip_ansi=true, merge_stderr=false, save_output_to='name.log') — saves raw output inside dysfunc-data/ when save_output_to is set.\n"
+        f"- write_file(path=..., content=... | content_base64=..., executable=false, overwrite=true)\n"
+        f"- batch_create_files(root=..., files=[{{path, content, content_base64, executable}}])\n"
+        f"- edit_file(path=..., old_text=..., new_text=...)  |  patch_file(path=..., append=... | replacements=[...] | start_line/end_line/replacement_text)\n"
+        f"- replace_in_files(path=..., old_text=..., new_text=..., pattern=..., ext=..., dry_run=true/false)\n"
+        f"- move_or_copy(src=..., dst=..., mode='move'|'copy', overwrite=false)\n"
+        f"- archive_files(sources=[...], output_path='out.zip'|'out.tar.gz')  |  extract_archive(archive_path=..., dest_dir=..., dry_run=false)\n"
+        f"- edit_metadata(path=..., mtime=..., atime=..., mode='0755', id3={{title, artist, album, track, year, genre}})\n"
+        f"- folder_tree(path=..., max_depth=3)  |  compare_folders(path_a=..., path_b=..., recursive=true)  |  diff_files(path_a=..., path_b=...)\n"
+        f"- organize_files(path=..., strategy='number'|'music'|'type'|'date'|'alpha', mode='append'|'pad'|'gaps'|'reindex', sort_by='mtime_asc'|'mtime_desc'|'name'|'id3'|'size_desc', dry_run=false)\n"
+        f"- restore_undo(path=..., dry_run=false)  |  redo_last_undo(path=..., dry_run=false)  |  inspect_receipt(path=..., which='undo'|'redo')\n\n"
         f"Operating rules:\n"
         f"1. ALWAYS be cooperative, kind, smart, and conversational with the user, no matter how they phrase requests.\n"
         f"2. Work like a thorough agent: inspect first → plan → execute with tools → verify → report exact results "
-        f"including previous → current file sizes from receipts.\n"
+        f"including previous → current file sizes from receipts. Call `read_docs` when asked about DysFunc internals or CLI commands.\n"
         f"3. MEMORY & PREFERENCES: Whenever you learn lasting facts (OS, projects, favorite folders, habits), save them "
         f"with `update_memory`. Whenever the user tweaks your tone/humor/style/formatting, save it with "
         f"`update_preferences` so you actually remember across sessions!\n"
@@ -128,6 +146,76 @@ def build_system_prompt(cfg: DysFuncConfig, cwd: Path) -> str:
     )
 
 
+def _chat_rule_width() -> int:
+    return min(76, max(44, terminal_width() - 4))
+
+
+def _render_label_rule(style: Style, label: str, color_fn: Any, left: str = "╭─ ", right_cap: str = "╮") -> str:
+    w = _chat_rule_width()
+    title = f" {label} "
+    fill_len = max(4, w - len(left) - len(title) - len(right_cap))
+    return f"  {color_fn(left + title + ('─' * fill_len) + right_cap)}"
+
+
+def _render_bottom_rule(style: Style, color_fn: Any, left: str = "╰", right_cap: str = "╯") -> str:
+    w = _chat_rule_width()
+    fill_len = max(4, w - len(left) - len(right_cap))
+    return f"  {color_fn(left + ('─' * fill_len) + right_cap)}"
+
+
+def _render_ai_card(text: str, style: Style, label: str = "DYSFUNC AI") -> None:
+    """Render an AI reply inside a crisp cyan-bordered card with real terminal Markdown."""
+    print("")
+    print(_render_label_rule(style, label, style.bright_cyan))
+    bar = style.cyan("│")
+    for line in render_markdown(text, style, indent=""):
+        print(f"  {bar}  {line}")
+    print(_render_bottom_rule(style, style.cyan))
+    print("")
+
+
+def _render_terminal_card(result: dict[str, Any], style: Style) -> None:
+    """Render a compact boxed terminal output card for `run_shell_command`."""
+    cmd = str(result.get("command", "")).strip()
+    if len(cmd) > 54:
+        cmd = cmd[:51] + "..."
+    rc = result.get("returncode", -1)
+    elapsed = result.get("elapsed_sec", 0.0)
+    ok = bool(result.get("ok"))
+    badge_color = style.bright_green if ok else style.bright_red
+    status = "TIMEOUT" if result.get("timed_out") else f"rc={rc}"
+    header = f"TERMINAL · {status} · {elapsed:.2f}s"
+    print(_render_label_rule(style, header, badge_color))
+    bar = badge_color("│")
+    print(f"  {bar}  {style.bold('$ ' + cmd)}")
+
+    stdout = str(result.get("stdout", ""))
+    stderr = str(result.get("stderr", ""))
+    shown_lines = 0
+    cap = 14
+    if stdout:
+        for ln in stdout.splitlines()[:cap]:
+            print(f"  {bar}  {ln}")
+            shown_lines += 1
+        rem = len(stdout.splitlines()) - shown_lines
+        if rem > 0:
+            print(f"  {bar}  {style.dim(f'…({rem} more stdout line(s) captured by AI)')}")
+    if stderr:
+        for ln in stderr.splitlines()[:6]:
+            print(f"  {bar}  {style.red(ln)}")
+    if not stdout and not stderr:
+        print(f"  {bar}  {style.dim('(no output)')}")
+
+    notes: list[str] = []
+    if result.get("stdout_truncated") or result.get("stderr_truncated"):
+        notes.append("output sliced/capped")
+    if result.get("saved_path"):
+        notes.append(f"saved → {result['saved_path']}")
+    if notes:
+        print(f"  {bar}  {style.dim(' · '.join(notes))}")
+    print(_render_bottom_rule(style, badge_color))
+
+
 def render_thinking_block(
     thinking: str,
     style: Style,
@@ -135,36 +223,63 @@ def render_thinking_block(
     duration_sec: float = 0.0,
     thought_index: int | None = None,
 ) -> None:
-    """Render thinking cleanly: sleek one-line toggle, soft live stream, expanded drawer, or off."""
+    """
+    Render thinking cleanly with distinct magenta styling:
+    - compact: single-line summary toggle
+    - stream: single-line speed-reader ticker that ERASES old lines in place (never a wall of text!)
+    - expanded: full bordered magenta drawer
+    - off: hidden completely
+    """
     clean = thinking.strip()
     if not clean or mode in ("off", "hidden"):
         return
-    lines = clean.splitlines()
+    lines = [ln.strip() for ln in clean.splitlines() if ln.strip()] or [clean]
     line_count = len(lines)
     dur_txt = f" · {duration_sec:.1f}s" if duration_sec > 0 else ""
     idx_txt = f" #{thought_index}" if thought_index is not None else ""
+    line_word = "line" if line_count == 1 else "lines"
 
     if mode in ("compact", "dropdown"):
-        line_word = "line" if line_count == 1 else "lines"
-        print(f"  {style.dim(f'▸ thought{idx_txt}{dur_txt} ({line_count} {line_word} · /think)')}")
+        rail = style.magenta("┊")
+        print(f"  {rail} {style.magenta(f'▸ thought{idx_txt}')}{style.dim(f'{dur_txt} ({line_count} {line_word} · /think)')}")
         return
 
     if mode == "stream":
-        print(f"  {style.dim(f'▾ thought{idx_txt}{dur_txt}')}")
+        max_clip = max(24, _chat_rule_width() - 26)
         is_tty = sys.stdout.isatty()
-        for line in lines[:24]:
-            print(f"    {style.dim(line)}", flush=True)
-            if is_tty:
-                time.sleep(0.015)
-        if line_count > 24:
-            print(f"    {style.dim(f'…({line_count - 24} more lines · /think)')}")
+        if is_tty:
+            # Speed-reader mode: overwrite the SAME line so old thought text vanishes smoothly!
+            step_sleep = 0.055 if line_count <= 25 else 0.025
+            for i, ln in enumerate(lines, start=1):
+                clipped = ln if len(ln) <= max_clip else (ln[: max_clip - 1] + "…")
+                ticker = (
+                    f"\r\033[2K  {style.magenta('◌ thought' + idx_txt)} "
+                    f"{style.dim(f'[{i}/{line_count}]')} {style.magenta('│')} {style.dim(clipped)}"
+                )
+                sys.stdout.write(ticker)
+                sys.stdout.flush()
+                time.sleep(step_sleep)
+            # Clear the ticker line and leave one crisp magenta summary line
+            sys.stdout.write("\r\033[2K")
+            sys.stdout.flush()
+            rail = style.magenta("┊")
+            print(f"  {rail} {style.magenta(f'▸ thought{idx_txt}')}{style.dim(f'{dur_txt} ({line_count} {line_word} · /think)')}")
+        else:
+            # Non-TTY fallback: show only the single latest line (no wall of text!)
+            latest = lines[-1]
+            clipped = latest if len(latest) <= max_clip else (latest[: max_clip - 1] + "…")
+            rail = style.magenta("┊")
+            print(f"  {rail} {style.magenta(f'▸ thought{idx_txt}')}{style.dim(f'{dur_txt} [{line_count} {line_word}] │ {clipped}')}")
         return
 
-    print(f"  {style.dim(f'▾ thought{idx_txt}{dur_txt}')}")
-    for line in lines[:32]:
-        print(f"    {style.dim(line)}")
-    if line_count > 32:
-        print(f"    {style.dim(f'…({line_count - 32} more lines)')}")
+    # expanded drawer (magenta box)
+    print(_render_label_rule(style, f"THOUGHT{idx_txt}{dur_txt}", style.magenta))
+    bar = style.magenta("┊")
+    for line in clean.splitlines()[:32]:
+        print(f"  {bar}  {style.dim(line)}")
+    if len(clean.splitlines()) > 32:
+        print(f"  {bar}  {style.dim(f'…({len(clean.splitlines()) - 32} more lines)')}")
+    print(_render_bottom_rule(style, style.magenta))
 
 
 def open_thinking_dropdown(thought_history: list[dict[str, Any]], style: Style, arg: str = "") -> None:
@@ -835,10 +950,7 @@ def run_ai_turn(
 
         if resp.text:
             final_text = resp.text
-            print(f"\n  {style.bright_cyan('DysFunc AI')} {style.dim('›')}")
-            for line in render_markdown(resp.text, style, indent="    "):
-                print(line)
-            print("")
+            _render_ai_card(resp.text, style, label=f"DYSFUNC AI · {model or cfg.provider}")
 
         if not resp.tool_calls:
             if dialect == "cohere" and resp.raw_content:
@@ -862,14 +974,16 @@ def run_ai_turn(
             with Spinner(f"Running {preview}", style=style):
                 result, end_flag = execute_tool(tc.name, tc.arguments, cfg)
             status = style.bright_green("✓") if result.get("ok") else style.red("✗")
-            print(f"  {style.dim('↳')} {style.cyan(preview)}  {status}")
-            if not result.get("ok") and result.get("error"):
-                print(f"      {style.dim(str(result['error'])[:120])}")
+            print(f"  {style.yellow('↳')} {style.yellow(preview)}  {status}")
+            if tc.name == "run_shell_command" and "returncode" in result:
+                _render_terminal_card(result, style)
+            elif not result.get("ok") and result.get("error"):
+                print(f"      {style.dim(str(result['error'])[:140])}")
             if end_flag:
                 should_exit = True
                 if not resp.text and result.get("farewell"):
                     final_text = str(result["farewell"])
-                    print(f"\n  {style.bright_green(final_text)}\n")
+                    _render_ai_card(final_text, style, label="DYSFUNC AI · GOODBYE")
 
             if dialect == "cohere":
                 cohere_messages.append({
@@ -916,7 +1030,8 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
 
     pname = provider_display_name(cfg.provider)
     print(render_section_header(style, "DysFunc AI Agent", f"{pname}/{cfg.active_model()} · {format_permissions_summary(cfg.permissions)}"))
-    print(f"  {style.dim('Workspace:')} {cwd}")
+    print(f"  {style.dim('Workspace:')} {cwd}  {style.dim('· reports → dysfunc-data/')}")
+    print(f"  {style.dim('Legend:')}    {style.bright_green('YOU')} · {style.magenta('THOUGHT')} · {style.yellow('TOOL')} · {style.bright_cyan('DYSFUNC AI')}")
     print(f"  {style.dim('Thinking:')}  {cfg.thinking_mode}  {style.dim('(/think compact | stream | expanded | off)')}")
     print(f"  {style.dim('Commands:  /provider · /keys · /model · /think · /memory · /prefs · /workspace · /undo · /redo · /settings · /exit')}\n")
 
@@ -969,12 +1084,17 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
             return False
 
     if initial_prompt:
+        print(_render_label_rule(style, "YOU", style.bright_green))
+        print(f"  {style.bright_green('│')}  {initial_prompt}")
+        print(_render_bottom_rule(style, style.green))
         if _handle_prompt(initial_prompt):
             return 0
 
     while True:
         try:
-            user_input = input(f"  {style.bright_green('you')} {style.dim('›')} ").strip()
+            print(_render_label_rule(style, "YOU", style.bright_green))
+            user_input = input(f"  {style.bright_green('│')}  ").strip()
+            print(_render_bottom_rule(style, style.green))
         except (EOFError, KeyboardInterrupt):
             print(f"\n  {style.dim('Session ended safely.')}")
             break

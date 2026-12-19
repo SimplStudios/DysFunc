@@ -73,7 +73,7 @@ RETENTION_PRESETS: list[tuple[int, str]] = [
 
 THINKING_MODES: list[tuple[str, str]] = [
     ("compact", "One-line toggle (▸ thought #1 · 2.1s — clean & uncluttered)"),
-    ("stream", "Live stream (shows thought lines smoothly as they arrive)"),
+    ("stream", "Speed-reader stream (single live line that replaces old thought text)"),
     ("expanded", "Always shown (full thinking text expanded inline)"),
     ("off", "Off (no thinking shown & skips reasoning tokens when supported)"),
 ]

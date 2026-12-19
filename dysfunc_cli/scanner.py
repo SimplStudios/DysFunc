@@ -10,11 +10,21 @@ from pathlib import Path
 from .utils import categorize_extension, format_bytes
 
 
-# Internal DysFunc storage folders ignored during scans & cleanups
-INTERNAL_NAMES = frozenset({".dysfunc_trash", ".dysfunc-undo.json", "dysfunc-report.txt"})
+# Dedicated folder where DysFunc saves reports and exported command outputs
+DATA_DIRNAME = "dysfunc-data"
 
-# Skip noisy VCS / cache directories so we never accidentally break git repos or venvs
-SKIP_DIR_NAMES = frozenset({".git", ".dysfunc_trash"})
+# Internal DysFunc storage folders/files ignored during scans & cleanups
+INTERNAL_NAMES = frozenset({
+    ".dysfunc_trash",
+    ".dysfunc-undo.json",
+    ".dysfunc-redo.json",
+    ".dysfunc-history",
+    "dysfunc-report.txt",
+    DATA_DIRNAME,
+})
+
+# Skip noisy VCS / cache / DysFunc internal directories so we never accidentally break git repos, venvs, or reports
+SKIP_DIR_NAMES = frozenset({".git", ".dysfunc_trash", ".dysfunc-history", DATA_DIRNAME})
 
 
 @dataclass

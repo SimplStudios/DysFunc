@@ -261,7 +261,7 @@ def render_help(style: Style, topic: str | None = None) -> str:
         f"    {style.cyan('dysfunc help <cmd>')}     Detailed examples for any command",
         "",
         f"  {style.dim('Global flags: --dry-run · --no-color · -v/--version · -h/--help')}",
-        f"  {style.dim('Docs: docs/AI_GUIDE.md · docs/CUSTOM_PROVIDERS.md · Run `dysfunc help ai`.')}",
+        f"  {style.dim('Docs: docs/TUTORIAL.md · docs/AI_GUIDE.md · docs/CUSTOM_PROVIDERS.md')}",
         "",
     ]
     return "\n".join(lines)

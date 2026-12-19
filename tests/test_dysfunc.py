@@ -378,6 +378,10 @@ class DysFuncTests(unittest.TestCase):
         report = write_summary_report(self.tmp, ["Test line"], cats, big)
         self.assertIsNotNone(report)
         self.assertTrue(report.exists())
+        self.assertEqual(report.parent.name, "dysfunc-data")
+        # Scanner ignores dysfunc-data so reports are never reorganized or deleted
+        rescanned = fast_scan(self.tmp)
+        self.assertFalse(any("dysfunc-data" in str(f.path) for f in rescanned.files))
 
     def test_smart_sequence_preserves_001_and_handles_mixed_mp3(self) -> None:
         from dysfunc_cli.organizer import analyze_sequence, plan_smart_sequence
@@ -1136,12 +1140,14 @@ class DysFuncTests(unittest.TestCase):
             b_stream = io.StringIO()
             with redirect_stdout(b_stream):
                 render_thinking_block(secret_thought, Style(enabled=False), mode="stream", duration_sec=1.2, thought_index=2)
-            self.assertIn("Line one secret thought", b_stream.getvalue())
+            # Speed-reader non-TTY fallback shows only the single latest line (no wall of text!)
+            self.assertIn("Line two detail", b_stream.getvalue())
+            self.assertNotIn("Line one secret thought", b_stream.getvalue())
 
             b_exp = io.StringIO()
             with redirect_stdout(b_exp):
                 render_thinking_block(secret_thought, Style(enabled=False), mode="expanded", duration_sec=1.2, thought_index=1)
-            self.assertIn("▾ thought #1", b_exp.getvalue())
+            self.assertIn("THOUGHT #1", b_exp.getvalue())
             self.assertIn("Line one secret thought", b_exp.getvalue())
 
             b_hid = io.StringIO()
@@ -1155,7 +1161,7 @@ class DysFuncTests(unittest.TestCase):
             with redirect_stdout(b_tog):
                 open_thinking_dropdown(history, Style(enabled=False), arg="1")
             self.assertTrue(history[0]["expanded"])
-            self.assertIn("▾ thought #1", b_tog.getvalue())
+            self.assertIn("THOUGHT #1", b_tog.getvalue())
             with redirect_stdout(io.StringIO()):
                 open_thinking_dropdown(history, Style(enabled=False), arg="1")
             self.assertFalse(history[0]["expanded"])
@@ -1580,6 +1586,122 @@ class DysFuncTests(unittest.TestCase):
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
             else:
                 os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+    def test_final_ui_cards_read_docs_and_terminal_output_control(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from dysfunc_cli.ai_agent import _render_ai_card, _render_terminal_card, build_system_prompt
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+
+        ws = self.tmp / "ws_final"
+        ws.mkdir()
+
+        # 1. Color-coded boxed AI card & terminal card render cleanly (with & without ANSI)
+        b_ai = io.StringIO()
+        with redirect_stdout(b_ai):
+            _render_ai_card("Hello **friend**!", Style(enabled=True), label="DYSFUNC AI · test")
+        ai_out = b_ai.getvalue()
+        self.assertIn("╭─  DYSFUNC AI · test", ai_out)
+        self.assertIn("╰─", ai_out)
+        self.assertIn("\033[1;36m", ai_out)
+        self.assertIn("\033[1mfriend\033[22m", ai_out)
+
+        b_term = io.StringIO()
+        with redirect_stdout(b_term):
+            _render_terminal_card(
+                {
+                    "ok": True,
+                    "command": "echo hi",
+                    "returncode": 0,
+                    "elapsed_sec": 0.02,
+                    "stdout": "hi",
+                    "stderr": "",
+                    "saved_path": str(ws / "dysfunc-data" / "out.log"),
+                },
+                Style(enabled=False),
+            )
+        self.assertIn("TERMINAL · rc=0", b_term.getvalue())
+        self.assertIn("$ echo hi", b_term.getvalue())
+        self.assertIn("dysfunc-data/out.log", b_term.getvalue())
+
+        # 2. read_docs tool reads TUTORIAL.md, lists docs & supports keyword search
+        cfg_safe = DysFuncConfig(default_workspace=str(ws), permissions=AIPermissions(open=True, read=True, write=True, admin=False))
+        r_list, _ = execute_tool("read_docs", {"doc": "list"}, cfg_safe)
+        self.assertTrue(r_list["ok"])
+        self.assertTrue(any(d["id"] == "tutorial" and d["exists"] for d in r_list["docs"]))
+
+        r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "start_line": 1, "max_lines": 20}, cfg_safe)
+        self.assertTrue(r_tut["ok"])
+        self.assertIn("DysFunc Complete Technical Tutorial", r_tut["content"])
+
+        r_q, _ = execute_tool("read_docs", {"doc": "tutorial", "query": "run_shell_command"}, cfg_safe)
+        self.assertTrue(r_q["ok"])
+        self.assertGreaterEqual(r_q["matches"], 1)
+
+        # System prompt includes exact tool-calling reference, check_permissions & dysfunc-data/
+        sp = build_system_prompt(cfg_safe, ws)
+        self.assertIn("Exact Tool-Calling Reference", sp)
+        self.assertIn("check_permissions", sp)
+        self.assertIn("ANY time mid-chat", sp)
+        self.assertIn("read_docs", sp)
+        self.assertIn("dysfunc-data/", sp)
+
+        # check_permissions reflects live mid-chat permission changes immediately
+        r_p1, _ = execute_tool("check_permissions", {}, cfg_safe)
+        self.assertTrue(r_p1["ok"])
+        self.assertFalse(r_p1["admin"])
+        cfg_safe.permissions.admin = True
+        r_p2, _ = execute_tool("check_permissions", {}, cfg_safe)
+        self.assertTrue(r_p2["admin"])
+        cfg_safe.permissions.admin = False
+
+        # 3. run_shell_command blocked when Admin=OFF
+        r_blk, _ = execute_tool("run_shell_command", {"command": "echo nope"}, cfg_safe)
+        self.assertFalse(r_blk["ok"])
+        self.assertIn("ADMIN", r_blk["error"])
+
+        # 4. run_shell_command full output control when Admin=ON
+        cfg_admin = DysFuncConfig(default_workspace=str(ws), permissions=AIPermissions(open=True, read=True, write=True, admin=True))
+        r_cmd, _ = execute_tool(
+            "run_shell_command",
+            {
+                "command": (
+                    "python3 -c \"import os, sys; "
+                    "data = sys.stdin.read().strip(); "
+                    "print('\\x1b[32mINFO alpha\\x1b[0m', flush=True); "
+                    "print('WARN beta ' + os.environ.get('MY_TAG', ''), flush=True); "
+                    "print('ERROR gamma ' + data, flush=True); "
+                    "print('ERROR delta', flush=True); "
+                    "sys.stderr.write('WARN from_stderr\\n')\""
+                ),
+                "env": {"MY_TAG": "TAG42"},
+                "stdin_text": "STDIN_OK",
+                "grep": "WARN|ERROR",
+                "tail_lines": 3,
+                "merge_stderr": True,
+                "strip_ansi": True,
+                "save_output_to": "cmd_audit.log",
+            },
+            cfg_admin,
+        )
+        self.assertTrue(r_cmd["ok"])
+        self.assertEqual(r_cmd["returncode"], 0)
+        self.assertNotIn("\x1b[", r_cmd["stdout"])
+        self.assertIn("ERROR gamma STDIN_OK", r_cmd["stdout"])
+        self.assertIn("WARN from_stderr", r_cmd["stdout"])
+        self.assertNotIn("INFO alpha", r_cmd["stdout"])
+        self.assertTrue(r_cmd["stdout_truncated"])
+        self.assertEqual(r_cmd["total_stdout_lines"], 5)
+        saved_p = Path(r_cmd["saved_path"])
+        self.assertTrue(saved_p.exists())
+        self.assertEqual(saved_p.parent.name, "dysfunc-data")
+        self.assertIn("TAG42", saved_p.read_text(encoding="utf-8"))
+
+        # Timeout returns clean structured error
+        r_to, _ = execute_tool("run_shell_command", {"command": "sleep 3", "timeout": 1}, cfg_admin)
+        self.assertFalse(r_to["ok"])
+        self.assertTrue(r_to["timed_out"])
 
 
 if __name__ == "__main__":

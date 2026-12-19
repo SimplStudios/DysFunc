@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .scanner import INTERNAL_NAMES, SKIP_DIR_NAMES, ScanIndex, fast_scan
+from .scanner import DATA_DIRNAME, INTERNAL_NAMES, SKIP_DIR_NAMES, ScanIndex, fast_scan
 from .undo import UndoLog
 from .utils import (
     AUDIO_EXTENSIONS,
@@ -19,6 +19,11 @@ from .utils import (
 
 
 REPORT_FILENAME = "dysfunc-report.txt"
+
+
+def get_data_dir(root: Path) -> Path:
+    """Return the dedicated `dysfunc-data/` directory inside `root` for reports & exports."""
+    return root / DATA_DIRNAME
 
 
 @dataclass
@@ -233,9 +238,11 @@ def write_summary_report(
     biggest: list[tuple[str, int]],
     dry_run: bool = False,
 ) -> Path | None:
-    """Save a readable `dysfunc-report.txt` receipt inside the cleaned folder."""
+    """Save a readable `dysfunc-report.txt` receipt inside `<root>/dysfunc-data/`."""
+    data_dir = get_data_dir(root)
+    report_path = data_dir / REPORT_FILENAME
     if dry_run:
-        return root / REPORT_FILENAME
+        return report_path
     lines = [
         "DysFunc Cleanup Report",
         "======================",
@@ -256,13 +263,13 @@ def write_summary_report(
             lines.append(f"  - {format_bytes(size):>10}  {rel}")
     lines.extend([
         "",
-        "Tip: Run `dysfunc --undo` inside this folder (or pass --path) if you ever want to roll back moves/renames/quarantined items.",
+        "Tip: Run `dysfunc undo` inside this folder (or pass --path) if you ever want to roll back moves/renames/quarantined items.",
         "",
         "Have a wonderful day! — DysFunc",
         "",
     ])
-    report_path = root / REPORT_FILENAME
     try:
+        data_dir.mkdir(parents=True, exist_ok=True)
         report_path.write_text("\n".join(lines), encoding="utf-8")
         return report_path
     except OSError:

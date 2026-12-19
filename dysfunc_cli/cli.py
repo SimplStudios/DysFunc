@@ -469,7 +469,7 @@ def _run_phase_aftercare(
         ToggleItem("rename_doctor", "FAT32 / MP3-player filename sanitizer", checked=True),
         ToggleItem("playlists", "Generate relative playlist.m3u for audio folders", checked=False),
         ToggleItem("snapshot", "Display disk usage breakdown (top 8 largest)", checked=True),
-        ToggleItem("report", "Write dysfunc-report.txt & .dysfunc-undo.json", checked=True),
+        ToggleItem("report", "Write dysfunc-data/dysfunc-report.txt & .dysfunc-undo.json", checked=True),
     ]
 
     picked = toggle_menu("Select Phase 3 tasks:", toggles, style, "Run Aftercare")
@@ -545,7 +545,7 @@ def _run_phase_aftercare(
     if enabled["report"] and not dry_run:
         report_path = write_summary_report(root, summary_stats, categories, biggest)
         if report_path:
-            print(f"  {style.dim('Audit report:')}  {report_path.name}")
+            print(f"  {style.dim('Audit report:')}  {report_path.parent.name}/{report_path.name}")
 
     return stats
 

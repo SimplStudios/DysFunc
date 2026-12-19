@@ -45,12 +45,15 @@ dysfunc ai
 dysfunc settings     # Providers, key ring, live models, folders, thinking, perms, updates
 ```
 
+- **Color-coded, boxed AI terminal UI:** Clear separation for **YOU** (green box), **THOUGHT** (magenta rail/drawer), **TOOL** (yellow timeline), **TERMINAL** (green/red output card), and **DYSFUNC AI** (cyan box with real ANSI Markdown).
+- **Speed-reader thinking stream:** `/think stream` overwrites a single live line in place (deleting old thought text instead of dumping a wall of text), plus `compact`, `expanded`, and `off` (saves tokens!).
+- **Enhanced terminal runner (`Admin` ON):** Runs any Linux command with `grep`, `head_lines`, `tail_lines`, ANSI stripping, `env`, `stdin_text`, `timeout`, `merge_stderr`, and saving full raw output straight to `dysfunc-data/`.
+- **Dedicated `dysfunc-data/` folder:** All generated reports (`dysfunc-report.txt`) and saved command logs live cleanly inside `<folder>/dysfunc-data/`.
+- **AI self-reference docs:** Built-in `read_docs` tool lets the AI read [`docs/TUTORIAL.md`](docs/TUTORIAL.md), [`docs/AI_GUIDE.md`](docs/AI_GUIDE.md), and [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md) anytime.
 - **Persistent `MEMORY.md` & `PREFERENCES.md`:** Remembers your OS, projects, folders, tone, humor, and habits across sessions.
-- **Clean thinking controls:** Sleek one-line toggle by default (`▸ thought #1 · 2.1s`), **live stream**, **expanded**, or **`off`** (saves tokens!).
-- **Real terminal Markdown:** Renders **`**bold**`**, *`*italic*`*, `` `inline code` ``, headings, and fenced code blocks cleanly.
 - **Undo & Redo receipts:** `.dysfunc-undo.json` and `.dysfunc-redo.json` track **previous → current file sizes** with exact byte snapshots in `.dysfunc-history/`. *(System files cannot be undone by DysFunc — use **Timeshift** on Linux.)*
 - **Granular permissions:** `Open` (ON), `Read` (ON), `Write` (ON), `Admin` (**OFF by default**).
-- Documentation: [`docs/AI_GUIDE.md`](docs/AI_GUIDE.md) · [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md)
+- Full technical manual: [`docs/TUTORIAL.md`](docs/TUTORIAL.md) · [`docs/AI_GUIDE.md`](docs/AI_GUIDE.md) · [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md)
 
 ## Commands (`dysfunc help`)
 
