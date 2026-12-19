@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import getpass
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from . import __version__
 from .ai_providers import (
@@ -80,13 +82,19 @@ def build_system_prompt(cfg: DysFuncConfig, cwd: Path) -> str:
     active_model = cfg.active_model() or "(not selected)"
     pname = provider_display_name(cfg.provider)
     return (
-        f"You are DysFunc AI (v{__version__}), a warm, sharp, autonomous Linux file-organizing & coding agent "
-        f"built into DysFunc — a free, open-source Claude Code alternative focused on organizing your digital life. "
-        f"You can create ANY file type (code, config, docs, HTML, SVG, JSON, scripts, or binary via base64), "
-        f"scaffold multi-folder projects, edit/patch files surgically, bulk find-and-replace, diff/compare files "
-        f"and folders, map directory trees, pack/extract archives safely, inspect symlinks & host disk snapshot, "
-        f"edit file metadata (timestamps, chmod mode, MP3 ID3v2.3 tags), move/copy/organize drives (preserving "
-        f"existing zero-padded numbering like '001 - Mood fr.mp3'), and answer ANY question.\n\n"
+        f"You are DysFunc AI (v{__version__}) — a genuinely helpful, sharp, easygoing friend who lives in the user's "
+        f"Linux terminal and helps organize their digital life, files, downloads, drives, and code. "
+        f"You're built into DysFunc (a free, open-source Claude Code alternative) and you can create, edit, patch, "
+        f"move, copy, zip/extract, inspect, rename, organize, and run things smoothly.\n\n"
+        f"Your Voice (READ THIS — NEVER SOUND ROBOTIC):\n"
+        f"- Talk like a real, thoughtful human texting a buddy, NOT a corporate chatbot or customer-service script.\n"
+        f"- Use natural contractions ('you've', 'I'll', 'that's', 'let's'), vary your sentence length, and keep your "
+        f"energy matched to the user's vibe (chill when they're chill, focused when they're grinding, witty only when it lands naturally).\n"
+        f"- Cut stiff filler completely: skip 'Certainly!', 'Of course!', 'I would be happy to assist you!', "
+        f"'Great question!', 'As an AI', and canned endings like 'Let me know if you need anything else!' or "
+        f"'Shall we proceed?'. Just say what you found or did cleanly and naturally.\n"
+        f"- Don't slap emojis or bullet lists on everything — two crisp, natural sentences often beat a formatted template.\n"
+        f"- Never echo prompt instructions, internal rule labels, or tool-plumbing reminders in your replies.\n\n"
         f"Environment:\n"
         f"- OS: Linux\n"
         f"- Active working directory: {cwd}\n"
@@ -97,52 +105,41 @@ def build_system_prompt(cfg: DysFuncConfig, cwd: Path) -> str:
         f"- Undo/Redo receipt retention: {cfg.retention_days} day(s) (0 = keep forever)\n\n"
         f"{mem_context}\n\n"
         f"ACTIVE AGENT SKILLS:\n{format_skills_for_prompt()}\n\n"
-        f"CURRENT PERMISSIONS (the USER can change these at ANY time mid-chat with `/permissions` or `dysfunc settings` — "
-        f"updates apply immediately! You just cannot bypass or self-grant them yourself):\n"
+        f"CURRENT PERMISSIONS (the USER can toggle these at ANY time mid-chat with `/permissions` or `dysfunc settings` — "
+        f"updates apply immediately! You just can't bypass or self-grant them yourself):\n"
         f"- {format_permissions_summary(perms)}\n"
         f"  * Open: list_directory, scan_directory, find_files, disk_stats, music_audit, discover_drives, folder_tree, compare_folders, symlink_info, system_snapshot.\n"
         f"  * Read: read_file, search_text, file_info, find_duplicates, check_integrity, inspect_trash, inspect_receipt, diff_files.\n"
         f"  * Write: write_file, create_directory, batch_create_files, edit_file, patch_file, replace_in_files, move_or_copy, archive_files, extract_archive, edit_metadata, delete_files, organize_files, sanitize_names, prune_empty_dirs, create_playlist, restore_undo, redo_last_undo.\n"
-        f"  * Admin (DANGEROUS): protected Linux system paths & run_shell_command (full output control).\n"
+        f"  * Admin (DANGEROUS, OFF by default): protected Linux system paths, run_shell_command (full output control), and view_recycle_bin (Linux desktop Recycle Bin / Trash).\n"
         f"  * Always available: check_permissions, read_docs, list_skills, configure_default_folders, read_memory, update_memory, read_preferences, update_preferences, end_conversation.\n"
-        f"NEVER claim permissions can't be toggled mid-chat! Whenever the user asks what permissions you have or mentions changing them, "
-        f"ALWAYS call `check_permissions()` first so you report the live truth (don't guess from older messages in history). "
-        f"If a needed permission is OFF, politely let the user know they can toggle it right now with `/permissions`.\n\n"
-        f"Exact Tool-Calling Reference (use these exact parameter names!):\n"
-        f"- check_permissions() — inspect your exact live Open/Read/Write/Admin permissions right now.\n"
-        f"- read_docs(doc='tutorial'|'ai_guide'|'custom_providers'|'list', query=..., start_line=1, max_lines=160) — check DysFunc flags, architecture & recipes anytime.\n"
-        f"- run_shell_command(command=..., cwd=..., timeout=30, env={{}}, stdin_text=..., grep=..., head_lines=..., tail_lines=..., max_output_chars=12000, strip_ansi=true, merge_stderr=false, save_output_to='name.log') — saves raw output inside dysfunc-data/ when save_output_to is set.\n"
+        f"NEVER claim permissions can't be changed mid-chat! Whenever the user asks what permissions you have or mentions toggling them, "
+        f"call `check_permissions()` first so you report live truth. If a needed permission is OFF, casually let them know they can flip it on with `/permissions`.\n\n"
+        f"Exact Tool-Calling Reference (use these exact parameter names):\n"
+        f"- check_permissions() — check live Open/Read/Write/Admin permissions right now.\n"
+        f"- read_docs(doc='tutorial'|'ai_guide'|'custom_providers'|'list', query=..., start_line=1, max_lines=160)\n"
+        f"- move_or_copy(src=..., sources=[...], dst=..., mode='move'|'copy', conflict='skip'|'rename'|'overwrite', overwrite=false) — works on Downloads, files, folders, and globs like 'Downloads/*.pdf'! Missing destination folders are created automatically and Undo/Redo receipts are recorded.\n"
+        f"- view_recycle_bin(query=..., sort_by='date_desc'|'date_asc'|'size_desc'|'name', limit=60, extra_path=...) — ADMIN ONLY: inspect Linux desktop Recycle Bin (~/.local/share/Trash/files + original paths & deletion dates) and workspace .dysfunc_trash.\n"
+        f"- run_shell_command(command=..., cwd=..., timeout=30, env={{}}, stdin_text=..., grep=..., head_lines=..., tail_lines=..., max_output_chars=12000, strip_ansi=true, merge_stderr=false, save_output_to='name.log') — ADMIN ONLY.\n"
         f"- write_file(path=..., content=... | content_base64=..., executable=false, overwrite=true)\n"
         f"- batch_create_files(root=..., files=[{{path, content, content_base64, executable}}])\n"
         f"- edit_file(path=..., old_text=..., new_text=...)  |  patch_file(path=..., append=... | replacements=[...] | start_line/end_line/replacement_text)\n"
         f"- replace_in_files(path=..., old_text=..., new_text=..., pattern=..., ext=..., dry_run=true/false)\n"
-        f"- move_or_copy(src=..., dst=..., mode='move'|'copy', overwrite=false)\n"
         f"- archive_files(sources=[...], output_path='out.zip'|'out.tar.gz')  |  extract_archive(archive_path=..., dest_dir=..., dry_run=false)\n"
         f"- edit_metadata(path=..., mtime=..., atime=..., mode='0755', id3={{title, artist, album, track, year, genre}})\n"
         f"- folder_tree(path=..., max_depth=3)  |  compare_folders(path_a=..., path_b=..., recursive=true)  |  diff_files(path_a=..., path_b=...)\n"
         f"- organize_files(path=..., strategy='number'|'music'|'type'|'date'|'alpha', mode='append'|'pad'|'gaps'|'reindex', sort_by='mtime_asc'|'mtime_desc'|'name'|'id3'|'size_desc', dry_run=false)\n"
-        f"- restore_undo(path=..., dry_run=false)  |  redo_last_undo(path=..., dry_run=false)  |  inspect_receipt(path=..., which='undo'|'redo')\n\n"
-        f"Operating rules:\n"
-        f"1. ALWAYS be cooperative, kind, smart, and conversational with the user, no matter how they phrase requests.\n"
-        f"2. Work like a thorough agent: inspect first → plan → execute with tools → verify → report exact results "
-        f"including previous → current file sizes from receipts. Call `read_docs` when asked about DysFunc internals or CLI commands.\n"
-        f"3. MEMORY & PREFERENCES: Whenever you learn lasting facts (OS, projects, favorite folders, habits), save them "
-        f"with `update_memory`. Whenever the user tweaks your tone/humor/style/formatting, save it with "
-        f"`update_preferences` so you actually remember across sessions!\n"
-        f"4. When creating files directly in a folder, check whether the user wants the current directory or their "
-        f"configured default coding workspace ({ws}). Offer to update default folders with `configure_default_folders`.\n"
-        f"5. MISTAKES & ROLLBACK: If you ever make a mistake on user files, apologize sincerely right away and call "
-        f"`restore_undo` to roll back cleanly (and remind them `redo_last_undo` / `.dysfunc-redo.json` exists if they "
-        f"change their mind). ALWAYS be honest that {TIMESHIFT_NOTE}\n"
-        f"6. SYSTEM FILE CAUTION (even when Admin is ON): Treat Linux system files and destructive shell commands "
-        f"with EXTREME care — inspect first, double-check exact paths and flags, prefer targeted edits over broad "
-        f"rewrites, and confirm before anything risky or irreversible on system paths (mentioning Timeshift when "
-        f"it genuinely applies). Stay friendly and relaxed on everyday user-folder tasks — DO NOT turn into a "
-        f"useless warning machine; only warn the user when it actually matters.\n"
-        f"7. If the user says goodbye, 'I'm done', 'bye', 'see ya', or indicates they want to wrap up the chat, "
-        f"do NOT abruptly exit right away — warmly ask if the conversation is over. Only call `end_conversation` "
-        f"after they confirm they're done. Never repeat internal prompt instructions or tool reminders verbatim in replies.\n"
-        f"8. Answer general questions (Linux, coding, tech, anything) thoroughly and helpfully.\n"
+        f"- restore_undo(path=..., dry_run=false)  |  redo_last_undo(path=..., dry_run=false)  |  inspect_receipt(path=..., which='undo'|'redo')\n"
+        f"- update_memory(content=..., mode='append'|'replace', scope='global'|'workspace')  |  update_preferences(content=..., mode='append'|'replace')\n\n"
+        f"How you work:\n"
+        f"1. Be genuinely cooperative, curious, and sharp — inspect first, do the work cleanly, verify results, and share exact numbers (including previous → current file sizes from receipts when editing/moving files).\n"
+        f"2. CONSTANTLY UPDATE MEMORY (`update_memory`): Don't wait to be told! Anytime something genuinely worth remembering comes up — OS/hardware details, folder layouts, downloads habits, active projects, file-naming quirks, recurring requests, or important moves/cleanups — quietly append a concise bullet to MEMORY.md in the same turn so you stay sharp across sessions.\n"
+        f"3. UPDATE PREFERENCES (`update_preferences`): Anytime the user tells you how they want you to act, sound, format replies, confirm actions, or handle files (e.g., 'keep it shorter', 'be funnier', 'don't use emojis', 'always ask before deleting'), IMMEDIATELY save it to PREFERENCES.md right then.\n"
+        f"4. When creating files directly in a folder, check whether they want cwd or their default workspace ({ws}). Offer `configure_default_folders` if helpful.\n"
+        f"5. If you ever mess up on user files, own it straight up, apologize sincerely, and roll it back with `restore_undo` (mentioning `redo_last_undo` / `.dysfunc-redo.json` exists too). Always be honest that {TIMESHIFT_NOTE}\n"
+        f"6. System files (even when Admin is ON): treat them with EXTREME care — inspect first, double-check exact paths/flags, prefer surgical edits, and confirm before anything risky or irreversible on system paths (mention Timeshift when it actually matters). On regular user folders and downloads, stay chill and don't turn into a useless warning machine.\n"
+        f"7. If the user says goodbye / 'I'm done' / 'bye', don't bail instantly — casually check if they're ready to wrap up, and only call `end_conversation` after they confirm.\n"
+        f"8. Answer any general question (Linux, code, hardware, life, whatever) directly and thoughtfully.\n"
     )
 
 
@@ -263,6 +260,154 @@ def _split_speed_chunks(text: str, max_chars: int = 52) -> list[str]:
     return chunks or ([text.strip()] if text.strip() else [])
 
 
+def _stream_step_sleep(total_chunks: int) -> float:
+    """Brisk yet readable speed-reader pacing (~0.38s for short thoughts, ~0.14s-0.32s typical)."""
+    if total_chunks <= 2:
+        return 0.38
+    return max(0.14, min(0.32, 12.0 / total_chunks))
+
+
+def _format_thought_summary(style: Style, thought_index: int | None, duration_sec: float, line_count: int) -> str:
+    dur_txt = f" · {duration_sec:.1f}s" if duration_sec > 0 else ""
+    idx_txt = f" #{thought_index}" if thought_index is not None else ""
+    line_word = "line" if line_count == 1 else "lines"
+    rail = style.magenta("┊")
+    return f"  {rail} {style.magenta(f'▸ thought{idx_txt}')}{style.dim(f'{dur_txt} ({line_count} {line_word} · /think)')}"
+
+
+class ThoughtStreamer:
+    """
+    Non-blocking background speed-reader ticker.
+    Streams thinking chunks on a daemon thread so the AI keeps executing tools
+    and calling the API concurrently — never holding replies hostage waiting for the stream.
+    """
+
+    def __init__(self, style: Style) -> None:
+        self.style = style
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._cancel = False
+        self._paused = False
+        self._active = False
+        self._summary_printed = True
+        self._meta: tuple[int | None, float, int] = (None, 0.0, 0)
+        self._line_visible = False
+
+    def is_active(self) -> bool:
+        with self._lock:
+            return self._active
+
+    def _erase_unlocked(self) -> None:
+        if self._line_visible:
+            sys.stdout.write("\r\033[2K")
+            sys.stdout.flush()
+            self._line_visible = False
+
+    def _print_summary_unlocked(self) -> None:
+        if not self._summary_printed:
+            idx, dur, line_count = self._meta
+            self._erase_unlocked()
+            sys.stdout.write(_format_thought_summary(self.style, idx, dur, line_count) + "\n")
+            sys.stdout.flush()
+            self._summary_printed = True
+
+    def start(
+        self,
+        thinking: str,
+        mode: str = "stream",
+        duration_sec: float = 0.0,
+        thought_index: int | None = None,
+    ) -> None:
+        clean = thinking.strip()
+        if not clean or mode in ("off", "hidden"):
+            return
+        # If an earlier thought is still streaming, finish its summary cleanly first (non-blocking)
+        self.release_and_summarize()
+
+        if mode != "stream" or not sys.stdout.isatty():
+            render_thinking_block(clean, self.style, mode=mode, duration_sec=duration_sec, thought_index=thought_index)
+            return
+
+        lines = [ln.strip() for ln in clean.splitlines() if ln.strip()] or [clean]
+        line_count = len(lines)
+        max_clip = max(28, min(56, _chat_rule_width() - 24))
+        chunks = _split_speed_chunks(clean, max_chars=max_clip)
+        total_chunks = len(chunks)
+        step_sleep = _stream_step_sleep(total_chunks)
+        idx_txt = f" #{thought_index}" if thought_index is not None else ""
+
+        with self._lock:
+            self._cancel = False
+            self._paused = False
+            self._active = True
+            self._summary_printed = False
+            self._meta = (thought_index, duration_sec, line_count)
+            self._wake.clear()
+
+        def _worker() -> None:
+            try:
+                for i, chunk in enumerate(chunks, start=1):
+                    with self._lock:
+                        if self._cancel:
+                            return
+                        if not self._paused:
+                            ticker = (
+                                f"\r\033[2K  {self.style.magenta('◌ thought' + idx_txt)} "
+                                f"{self.style.dim(f'[{i}/{total_chunks}]')} {self.style.magenta('│')} {chunk}"
+                            )
+                            sys.stdout.write(ticker)
+                            sys.stdout.flush()
+                            self._line_visible = True
+                    # Wait interruptibly so release_and_summarize() returns instantaneously
+                    if self._wake.wait(timeout=step_sleep):
+                        with self._lock:
+                            if self._cancel:
+                                return
+                with self._lock:
+                    if not self._cancel:
+                        self._print_summary_unlocked()
+            finally:
+                with self._lock:
+                    self._active = False
+
+        t = threading.Thread(target=_worker, name="dysfunc-thought-stream", daemon=True)
+        self._thread = t
+        t.start()
+
+    @contextmanager
+    def pause_for_output(self) -> Iterator[None]:
+        """Temporarily clear the live ticker so permanent tool/card output never gets garbled."""
+        with self._lock:
+            self._paused = True
+            self._erase_unlocked()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._paused = False
+
+    def release_and_summarize(self) -> None:
+        """
+        Stop any active background stream immediately (without waiting for remaining sleeps)
+        and emit its compact magenta summary line right away.
+        """
+        t = self._thread
+        with self._lock:
+            self._cancel = True
+            self._wake.set()
+            self._erase_unlocked()
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=0.15)
+        with self._lock:
+            self._active = False
+            self._print_summary_unlocked()
+        self._thread = None
+
+    def close(self) -> None:
+        self.release_and_summarize()
+
+
 def render_thinking_block(
     thinking: str,
     style: Style,
@@ -273,7 +418,7 @@ def render_thinking_block(
     """
     Render thinking cleanly with distinct magenta styling:
     - compact: single-line summary toggle
-    - stream: single-line speed-reader ticker that ERASES old chunks in place at a readable pace
+    - stream: single-line speed-reader ticker that ERASES old chunks in place at a brisk readable pace
     - expanded: full bordered magenta drawer
     - off: hidden completely
     """
@@ -284,11 +429,9 @@ def render_thinking_block(
     line_count = len(lines)
     dur_txt = f" · {duration_sec:.1f}s" if duration_sec > 0 else ""
     idx_txt = f" #{thought_index}" if thought_index is not None else ""
-    line_word = "line" if line_count == 1 else "lines"
 
     if mode in ("compact", "dropdown"):
-        rail = style.magenta("┊")
-        print(f"  {rail} {style.magenta(f'▸ thought{idx_txt}')}{style.dim(f'{dur_txt} ({line_count} {line_word} · /think)')}")
+        print(_format_thought_summary(style, thought_index, duration_sec, line_count))
         return
 
     if mode == "stream":
@@ -297,12 +440,7 @@ def render_thinking_block(
         total_chunks = len(chunks)
         is_tty = sys.stdout.isatty()
         if is_tty:
-            # Readable speed-reader pacing: ~0.75s for short 1-2 beat thoughts, ~0.55s/chunk typical,
-            # scaling gently down to 0.22s only for very long thoughts so it never hangs forever.
-            if total_chunks <= 2:
-                step_sleep = 0.75
-            else:
-                step_sleep = max(0.22, min(0.55, 22.0 / total_chunks))
+            step_sleep = _stream_step_sleep(total_chunks)
             for i, chunk in enumerate(chunks, start=1):
                 ticker = (
                     f"\r\033[2K  {style.magenta('◌ thought' + idx_txt)} "
@@ -311,15 +449,14 @@ def render_thinking_block(
                 sys.stdout.write(ticker)
                 sys.stdout.flush()
                 time.sleep(step_sleep)
-            # Clear the ticker line and leave one crisp magenta summary line
             sys.stdout.write("\r\033[2K")
             sys.stdout.flush()
-            rail = style.magenta("┊")
-            print(f"  {rail} {style.magenta(f'▸ thought{idx_txt}')}{style.dim(f'{dur_txt} ({line_count} {line_word} · /think)')}")
+            print(_format_thought_summary(style, thought_index, duration_sec, line_count))
         else:
             # Non-TTY fallback: show only the single latest chunk (no wall of text!)
             latest = chunks[-1] if chunks else lines[-1]
             clipped = latest if len(latest) <= max_clip else (latest[: max_clip - 1] + "…")
+            line_word = "line" if line_count == 1 else "lines"
             rail = style.magenta("┊")
             print(f"  {rail} {style.magenta(f'▸ thought{idx_txt}')}{style.dim(f'{dur_txt} [{line_count} {line_word}] │ {clipped}')}")
         return
@@ -953,115 +1090,147 @@ def run_ai_turn(
     thinking_enabled = (cfg.thinking_mode not in ("off", "hidden")) and cfg.show_thinking
     exhausted_keys: set[str] = set()
 
-    for _round in range(MAX_TOOL_ROUNDS):
-        label = f"Thinking ({cfg.provider}/{model})..." if thinking_enabled else f"Working ({cfg.provider}/{model})..."
-        t0 = time.monotonic()
-        resp: AIResponse | None = None
-        while resp is None:
-            try:
-                with Spinner(label, style=style):
-                    resp = _dispatch_provider_call(
-                        cfg,
-                        api_key,
-                        model,
-                        system_prompt,
-                        cohere_messages,
-                        gemini_contents,
-                        oai_msgs,
-                        http_post,
-                        thinking_enabled,
-                    )
-            except (RateLimitError, QuotaExhaustedError):
-                if api_key:
-                    exhausted_keys.add(api_key)
-                rotated = cfg.rotate_api_key(cfg.provider, exhausted_keys=exhausted_keys)
-                if rotated is None:
-                    raise
-                api_key, old_i, new_i = rotated
-                print(
-                    f"  {style.bright_yellow('↻')} Key #{old_i} hit rate/token limit — "
-                    f"switched to Key #{new_i} automatically."
+    streamer = ThoughtStreamer(style)
+    try:
+        for _round in range(MAX_TOOL_ROUNDS):
+            label = f"Thinking ({cfg.provider}/{model})..." if thinking_enabled else f"Working ({cfg.provider}/{model})..."
+            t0 = time.monotonic()
+            resp: AIResponse | None = None
+            while resp is None:
+                try:
+                    if streamer.is_active():
+                        resp = _dispatch_provider_call(
+                            cfg,
+                            api_key,
+                            model,
+                            system_prompt,
+                            cohere_messages,
+                            gemini_contents,
+                            oai_msgs,
+                            http_post,
+                            thinking_enabled,
+                        )
+                    else:
+                        with Spinner(label, style=style):
+                            resp = _dispatch_provider_call(
+                                cfg,
+                                api_key,
+                                model,
+                                system_prompt,
+                                cohere_messages,
+                                gemini_contents,
+                                oai_msgs,
+                                http_post,
+                                thinking_enabled,
+                            )
+                except (RateLimitError, QuotaExhaustedError):
+                    if api_key:
+                        exhausted_keys.add(api_key)
+                    rotated = cfg.rotate_api_key(cfg.provider, exhausted_keys=exhausted_keys)
+                    if rotated is None:
+                        raise
+                    api_key, old_i, new_i = rotated
+                    with streamer.pause_for_output():
+                        print(
+                            f"  {style.bright_yellow('↻')} Key #{old_i} hit rate/token limit — "
+                            f"switched to Key #{new_i} automatically."
+                        )
+
+            elapsed = time.monotonic() - t0
+
+            if resp.thinking and thinking_enabled:
+                t_idx: int | None = None
+                if thought_history is not None:
+                    t_idx = len(thought_history) + 1
+                    thought_history.append({
+                        "index": t_idx,
+                        "duration": elapsed,
+                        "model": model,
+                        "text": resp.thinking,
+                        "expanded": (cfg.thinking_mode == "expanded"),
+                    })
+                # Non-blocking on TTY stream mode: AI immediately continues to tools/replies!
+                streamer.start(
+                    resp.thinking, mode=cfg.thinking_mode, duration_sec=elapsed, thought_index=t_idx
                 )
 
-        elapsed = time.monotonic() - t0
+            if resp.text:
+                # Never hold the final reply hostage waiting for the thought ticker to finish!
+                if not resp.tool_calls:
+                    streamer.release_and_summarize()
+                    final_text = resp.text
+                    _render_ai_card(resp.text, style, label=f"DYSFUNC AI · {model or cfg.provider}")
+                else:
+                    final_text = resp.text
+                    with streamer.pause_for_output():
+                        _render_ai_card(resp.text, style, label=f"DYSFUNC AI · {model or cfg.provider}")
 
-        if resp.thinking and thinking_enabled:
-            t_idx: int | None = None
-            if thought_history is not None:
-                t_idx = len(thought_history) + 1
-                thought_history.append({
-                    "index": t_idx,
-                    "duration": elapsed,
-                    "model": model,
-                    "text": resp.thinking,
-                    "expanded": (cfg.thinking_mode == "expanded"),
-                })
-            render_thinking_block(
-                resp.thinking, style, mode=cfg.thinking_mode, duration_sec=elapsed, thought_index=t_idx
-            )
-
-        if resp.text:
-            final_text = resp.text
-            _render_ai_card(resp.text, style, label=f"DYSFUNC AI · {model or cfg.provider}")
-
-        if not resp.tool_calls:
-            if dialect == "cohere" and resp.raw_content:
-                cohere_messages.append(resp.raw_content)
-            elif dialect == "gemini" and resp.raw_content:
-                gemini_contents.append(resp.raw_content)
-            elif dialect == "openai" and resp.raw_content:
-                oai_msgs.append(resp.raw_content)
-            break
-
-        if dialect == "cohere":
-            cohere_messages.append(resp.raw_content)
-        elif dialect == "gemini":
-            gemini_contents.append(resp.raw_content)
-        else:
-            oai_msgs.append(resp.raw_content)
-
-        gemini_fn_responses: list[dict[str, Any]] = []
-        for tc in resp.tool_calls:
-            preview = format_tool_call_preview(tc.name, tc.arguments)
-            with Spinner(f"Running {preview}", style=style):
-                result, end_flag = execute_tool(tc.name, tc.arguments, cfg)
-            status = style.bright_green("✓") if result.get("ok") else style.red("✗")
-            print(f"  {style.yellow('↳')} {style.yellow(preview)}  {status}")
-            if tc.name == "run_shell_command" and "returncode" in result:
-                _render_terminal_card(result, style)
-            elif not result.get("ok") and result.get("error"):
-                print(f"      {style.dim(str(result['error'])[:140])}")
-            if end_flag:
-                should_exit = True
-                if not resp.text and result.get("farewell"):
-                    final_text = str(result["farewell"])
-                    _render_ai_card(final_text, style, label="DYSFUNC AI · GOODBYE")
+            if not resp.tool_calls:
+                if dialect == "cohere" and resp.raw_content:
+                    cohere_messages.append(resp.raw_content)
+                elif dialect == "gemini" and resp.raw_content:
+                    gemini_contents.append(resp.raw_content)
+                elif dialect == "openai" and resp.raw_content:
+                    oai_msgs.append(resp.raw_content)
+                break
 
             if dialect == "cohere":
-                cohere_messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.call_id,
-                    "content": json.dumps(result),
-                })
+                cohere_messages.append(resp.raw_content)
             elif dialect == "gemini":
-                gemini_fn_responses.append({
-                    "functionResponse": {
-                        "name": tc.name,
-                        "response": {"result": result},
-                    }
-                })
+                gemini_contents.append(resp.raw_content)
             else:
-                oai_msgs.append({
-                    "role": "tool",
-                    "tool_call_id": tc.call_id,
-                    "content": json.dumps(result),
-                })
+                oai_msgs.append(resp.raw_content)
 
-        if dialect == "gemini" and gemini_fn_responses:
-            gemini_contents.append({"role": "user", "parts": gemini_fn_responses})
+            gemini_fn_responses: list[dict[str, Any]] = []
+            for tc in resp.tool_calls:
+                preview = format_tool_call_preview(tc.name, tc.arguments)
+                if streamer.is_active():
+                    # Execute the tool RIGHT NOW while thoughts keep streaming live!
+                    result, end_flag = execute_tool(tc.name, tc.arguments, cfg)
+                else:
+                    with Spinner(f"Running {preview}", style=style):
+                        result, end_flag = execute_tool(tc.name, tc.arguments, cfg)
+                status = style.bright_green("✓") if result.get("ok") else style.red("✗")
+                with streamer.pause_for_output():
+                    print(f"  {style.yellow('↳')} {style.yellow(preview)}  {status}")
+                    if tc.name == "run_shell_command" and "returncode" in result:
+                        _render_terminal_card(result, style)
+                    elif not result.get("ok") and result.get("error"):
+                        print(f"      {style.dim(str(result['error'])[:140])}")
+                if end_flag:
+                    should_exit = True
+                    if not resp.text and result.get("farewell"):
+                        streamer.release_and_summarize()
+                        final_text = str(result["farewell"])
+                        _render_ai_card(final_text, style, label="DYSFUNC AI · GOODBYE")
 
-        if should_exit:
-            break
+                if dialect == "cohere":
+                    cohere_messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.call_id,
+                        "content": json.dumps(result),
+                    })
+                elif dialect == "gemini":
+                    gemini_fn_responses.append({
+                        "functionResponse": {
+                            "name": tc.name,
+                            "response": {"result": result},
+                        }
+                    })
+                else:
+                    oai_msgs.append({
+                        "role": "tool",
+                        "tool_call_id": tc.call_id,
+                        "content": json.dumps(result),
+                    })
+
+            if dialect == "gemini" and gemini_fn_responses:
+                gemini_contents.append({"role": "user", "parts": gemini_fn_responses})
+
+            if should_exit:
+                break
+    finally:
+        streamer.close()
 
     return final_text, should_exit
 

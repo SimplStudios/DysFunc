@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import glob
 import json
 import os
 import platform
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import tarfile
 import time
+import urllib.parse
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -34,7 +36,7 @@ from .organizer import (
     plan_sort_by_date,
     plan_sort_by_type,
 )
-from .platform_check import is_protected_path
+from .platform_check import get_real_user_info, is_protected_path
 from .polish import (
     apply_rename_doctor,
     build_storage_snapshot,
@@ -494,17 +496,22 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="move_or_copy",
         permission="write",
-        description="Move or copy a file or folder safely (overwrite=false by default) and record Undo/Redo receipt with sizes.",
+        description=(
+            "Move or copy files, downloads, folders, or glob patterns (e.g. 'Downloads/*.zip', '~/Downloads/file.pdf') "
+            "safely with collision handling ('skip', 'rename', or 'overwrite') and Undo/Redo receipt tracking."
+        ),
         parameters={
             "type": "object",
             "properties": {
-                "src": {"type": "string", "description": "Source file or folder."},
-                "dst": {"type": "string", "description": "Destination file/folder path."},
+                "src": {"type": "string", "description": "Single source file, folder, or glob pattern (shorthand like 'Downloads' works)."},
+                "sources": {"type": "array", "items": {"type": "string"}, "description": "Optional list of source files, folders, or globs for batch move/copy."},
+                "dst": {"type": "string", "description": "Destination file or folder path (missing parent folders are created automatically)."},
                 "mode": {"type": "string", "enum": ["move", "copy"], "description": "Default 'move'."},
-                "overwrite": {"type": "boolean", "description": "Overwrite destination if it exists (default false)."},
+                "conflict": {"type": "string", "enum": ["skip", "rename", "overwrite"], "description": "Collision policy (default 'skip'; 'rename' appends (1), (2), ...)."},
+                "overwrite": {"type": "boolean", "description": "Legacy shorthand for conflict='overwrite' (default false)."},
                 "receipt_root": {"type": "string"},
             },
-            "required": ["src", "dst"],
+            "required": ["dst"],
         },
     ),
     ToolSpec(
@@ -719,6 +726,24 @@ TOOL_SPECS: list[ToolSpec] = [
             "required": ["command"],
         },
     ),
+    ToolSpec(
+        name="view_recycle_bin",
+        permission="admin",
+        description=(
+            "ADMIN ONLY (requires Admin=ON): inspect the Linux desktop Recycle Bin / Trash "
+            "(~/.local/share/Trash/files + .trashinfo original paths & deletion timestamps, plus optional .dysfunc_trash or mount .Trash-* path)."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Optional case-insensitive filter matching file name or original path."},
+                "sort_by": {"type": "string", "enum": ["date_desc", "date_asc", "size_desc", "name"], "description": "Default 'date_desc'."},
+                "limit": {"type": "integer", "description": "Max items to return (default 60, max 250)."},
+                "extra_path": {"type": "string", "description": "Optional Trash folder or drive root to check alongside desktop Trash."},
+            },
+            "required": [],
+        },
+    ),
     # ── Conversation lifecycle helper ─────────────────────────────────────────
     ToolSpec(
         name="end_conversation",
@@ -768,8 +793,116 @@ def _check_path_access(path: Path, perms: AIPermissions, for_write: bool = False
     return None
 
 
+_USER_FOLDER_SHORTHANDS = {
+    "downloads": "Downloads",
+    "desktop": "Desktop",
+    "documents": "Documents",
+    "music": "Music",
+    "pictures": "Pictures",
+    "videos": "Videos",
+}
+
+
 def _resolve_user_path(raw: str) -> Path:
-    return Path(os.path.expanduser(raw))
+    s = str(raw).strip()
+    _, real_home, _ = get_real_user_info()
+    if s == "~":
+        return real_home
+    if s.startswith("~/"):
+        return real_home / s[2:]
+    expanded = Path(os.path.expanduser(s))
+    if expanded.is_absolute():
+        return expanded
+    # Map friendly bare folder names like "Downloads" or "downloads/song.mp3" to the real home folder
+    # unless a matching relative path already exists right here.
+    parts = s.replace("\\", "/").split("/", 1)
+    first_low = parts[0].lower()
+    if first_low in _USER_FOLDER_SHORTHANDS and not expanded.exists():
+        candidate = real_home / _USER_FOLDER_SHORTHANDS[first_low]
+        if len(parts) > 1 and parts[1]:
+            candidate = candidate / parts[1]
+        return candidate
+    return expanded
+
+
+def _unique_dest_path(dst: Path) -> Path:
+    if not dst.exists():
+        return dst
+    stem = dst.stem
+    suffix = dst.suffix
+    parent = dst.parent
+    counter = 1
+    while True:
+        cand = parent / f"{stem} ({counter}){suffix}"
+        if not cand.exists():
+            return cand
+        counter += 1
+
+
+def _dir_size_bytes(path: Path, cap_entries: int = 2000) -> int:
+    total = 0
+    seen = 0
+    try:
+        for root, _, files in os.walk(path):
+            for fn in files:
+                fp = Path(root) / fn
+                try:
+                    total += fp.stat().st_size
+                except OSError:
+                    pass
+                seen += 1
+                if seen >= cap_entries:
+                    return total
+    except OSError:
+        pass
+    return total
+
+
+def _parse_trashinfo(info_path: Path) -> tuple[str, str]:
+    orig_path = ""
+    deleted_at = ""
+    try:
+        text = info_path.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            if line.startswith("Path=") and not orig_path:
+                orig_path = urllib.parse.unquote(line[5:].strip())
+            elif line.startswith("DeletionDate=") and not deleted_at:
+                deleted_at = line[13:].strip()
+    except OSError:
+        pass
+    return orig_path, deleted_at
+
+
+def _scan_freedesktop_trash(trash_root: Path) -> list[dict[str, Any]]:
+    files_dir = trash_root / "files"
+    info_dir = trash_root / "info"
+    if not files_dir.exists() or not files_dir.is_dir():
+        return []
+    entries: list[dict[str, Any]] = []
+    try:
+        for child in files_dir.iterdir():
+            info_p = info_dir / f"{child.name}.trashinfo"
+            orig_path, deleted_at = _parse_trashinfo(info_p) if info_p.exists() else ("", "")
+            is_dir = child.is_dir() and not child.is_symlink()
+            try:
+                sz = _dir_size_bytes(child) if is_dir else child.lstat().st_size
+                if not deleted_at:
+                    deleted_at = datetime.fromtimestamp(child.lstat().st_mtime).isoformat(timespec="seconds")
+            except OSError:
+                sz = 0
+            entries.append({
+                "name": child.name,
+                "path": str(child),
+                "original_path": orig_path or "(unknown)",
+                "deleted_at": deleted_at,
+                "kind": "dir" if is_dir else ("symlink" if child.is_symlink() else "file"),
+                "size_bytes": sz,
+                "size_human": format_bytes(sz),
+                "source": str(trash_root),
+            })
+    except OSError:
+        pass
+    return entries
 
 
 def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[dict[str, Any], bool]:
@@ -1784,56 +1917,163 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             }, False
 
         if name == "move_or_copy":
-            src = _resolve_user_path(args["src"])
-            dst = _resolve_user_path(args["dst"])
-            if not src.is_absolute() and cfg.default_workspace:
-                src = Path(cfg.default_workspace) / src
-            if not dst.is_absolute() and cfg.default_workspace:
-                dst = Path(cfg.default_workspace) / dst
-            blocked_s = _check_path_access(src, perms, for_write=(args.get("mode", "move") != "copy"))
-            blocked_d = _check_path_access(dst, perms, for_write=True)
-            if blocked_s or blocked_d:
-                return blocked_s or blocked_d, False
-            if not src.exists():
-                return {"ok": False, "error": f"Source not found: {src}"}, False
-            mode = "copy" if str(args.get("mode", "move")).lower() == "copy" else "move"
-            overwrite = bool(args.get("overwrite", False))
-            if dst.exists() and dst.is_dir() and not src.is_dir():
-                dst = dst / src.name
-            if dst.exists() and not overwrite:
-                return {"ok": False, "error": f"Destination already exists and overwrite=False: {dst}"}, False
-            prev_sz = src.stat().st_size if src.is_file() else 0
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            r_root = _resolve_user_path(args["receipt_root"]).resolve() if args.get("receipt_root") else dst.parent.resolve()
-            undo_log = UndoLog(root=r_root)
-            if mode == "move":
-                shutil.move(str(src), str(dst))
-                new_sz = dst.stat().st_size if dst.is_file() else 0
-                undo_log.record("move", src.resolve(), dst.resolve(), prev_size=prev_sz, new_size=new_sz, note="AI move_or_copy (move)")
-            else:
-                if src.is_dir():
-                    if dst.exists() and overwrite:
-                        shutil.rmtree(dst)
-                    shutil.copytree(src, dst)
-                    new_sz = 0
-                    undo_log.record_mkdir(dst.resolve(), note="AI move_or_copy (copy dir)")
+            raw_list: list[str] = []
+            if args.get("sources"):
+                if isinstance(args["sources"], list):
+                    raw_list.extend(str(x) for x in args["sources"] if str(x).strip())
                 else:
-                    existed_dst = dst.exists() and dst.is_file()
-                    old_dst_bytes = dst.read_bytes() if existed_dst else None
-                    shutil.copy2(src, dst)
-                    new_bytes = dst.read_bytes()
-                    new_sz = len(new_bytes)
-                    if existed_dst and old_dst_bytes is not None:
-                        undo_log.record_edit(dst.resolve(), old_dst_bytes, new_bytes, note="AI move_or_copy (copy overwrite)")
+                    return {"ok": False, "error": "'sources' must be a list of file/folder paths or globs."}, False
+            if args.get("src"):
+                raw_list.append(str(args["src"]))
+            if not raw_list:
+                return {"ok": False, "error": "Provide 'src' or a non-empty 'sources' list."}, False
+
+            dst_raw = str(args.get("dst", "")).strip()
+            if not dst_raw:
+                return {"ok": False, "error": "Provide destination 'dst'."}, False
+            dst_base = _resolve_user_path(dst_raw)
+            if not dst_base.is_absolute() and cfg.default_workspace:
+                dst_base = Path(cfg.default_workspace) / dst_base
+
+            mode = "copy" if str(args.get("mode", "move")).lower() == "copy" else "move"
+            conflict = str(args.get("conflict", "")).lower().strip()
+            if conflict not in ("skip", "rename", "overwrite"):
+                conflict = "overwrite" if bool(args.get("overwrite", False)) else "skip"
+
+            # Expand globs & shorthand folders like "Downloads/*.pdf"
+            resolved_sources: list[Path] = []
+            for rs in raw_list:
+                cand = _resolve_user_path(rs)
+                if not cand.is_absolute() and cfg.default_workspace and not cand.exists():
+                    ws_cand = Path(cfg.default_workspace) / cand
+                    if ws_cand.exists() or any(ch in str(ws_cand) for ch in "*?["):
+                        cand = ws_cand
+                cand_str = str(cand)
+                if any(ch in cand_str for ch in "*?["):
+                    matches = sorted(Path(m) for m in glob.glob(cand_str))
+                    if not matches:
+                        return {"ok": False, "error": f"No files matched pattern: {rs}"}, False
+                    resolved_sources.extend(matches)
+                else:
+                    resolved_sources.append(cand)
+
+            # Deduplicate while preserving order
+            unique_sources: list[Path] = []
+            seen_s: set[str] = set()
+            for sp in resolved_sources:
+                key = str(sp)
+                if key not in seen_s:
+                    seen_s.add(key)
+                    unique_sources.append(sp)
+
+            blocked_d = _check_path_access(dst_base, perms, for_write=True)
+            if blocked_d:
+                return blocked_d, False
+
+            is_batch = len(unique_sources) > 1 or bool(args.get("sources"))
+            # Check all sources exist & pass permissions
+            for sp in unique_sources:
+                blocked_s = _check_path_access(sp, perms, for_write=(mode != "copy"))
+                if blocked_s:
+                    return blocked_s, False
+                if not sp.exists():
+                    return {"ok": False, "error": f"Source not found: {sp}"}, False
+
+            treat_dst_as_dir = is_batch or (dst_base.exists() and dst_base.is_dir()) or dst_raw.endswith(("/", "\\"))
+            if treat_dst_as_dir:
+                dst_base.mkdir(parents=True, exist_ok=True)
+                r_root = _resolve_user_path(args["receipt_root"]).resolve() if args.get("receipt_root") else dst_base.resolve()
+            else:
+                dst_base.parent.mkdir(parents=True, exist_ok=True)
+                r_root = _resolve_user_path(args["receipt_root"]).resolve() if args.get("receipt_root") else dst_base.parent.resolve()
+
+            undo_log = UndoLog(root=r_root)
+            moved_or_copied: list[dict[str, Any]] = []
+            skipped: list[dict[str, str]] = []
+            total_prev = 0
+            total_new = 0
+
+            for sp in unique_sources:
+                target = (dst_base / sp.name) if treat_dst_as_dir else dst_base
+                src_res = sp.resolve()
+                tgt_parent_res = target.parent.resolve()
+                if sp.is_dir() and (tgt_parent_res == src_res or src_res in tgt_parent_res.parents):
+                    skipped.append({"src": str(sp), "reason": "cannot move/copy a folder into itself"})
+                    continue
+                if src_res == target.resolve() and mode == "move":
+                    skipped.append({"src": str(sp), "reason": "source and destination are identical"})
+                    continue
+
+                if target.exists():
+                    if conflict == "skip":
+                        if not is_batch:
+                            return {"ok": False, "error": f"Destination already exists and conflict='skip': {target}"}, False
+                        skipped.append({"src": str(sp), "reason": f"already exists: {target.name}"})
+                        continue
+                    if conflict == "rename":
+                        target = _unique_dest_path(target)
+
+                prev_sz = sp.stat().st_size if sp.is_file() else 0
+                total_prev += prev_sz
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if mode == "move":
+                    if target.exists() and conflict == "overwrite":
+                        if target.is_dir() and not target.is_symlink():
+                            shutil.rmtree(target)
+                        else:
+                            target.unlink()
+                    shutil.move(str(sp), str(target))
+                    new_sz = target.stat().st_size if target.is_file() else 0
+                    undo_log.record("move", src_res, target.resolve(), prev_size=prev_sz, new_size=new_sz, note="AI move_or_copy (move)")
+                else:
+                    if sp.is_dir():
+                        if target.exists() and conflict == "overwrite":
+                            shutil.rmtree(target)
+                        shutil.copytree(sp, target)
+                        new_sz = 0
+                        undo_log.record_mkdir(target.resolve(), note="AI move_or_copy (copy dir)")
                     else:
-                        undo_log.record_create(dst.resolve(), new_sz, note="AI move_or_copy (copy)")
-            undo_log.save(retention_days=cfg.retention_days)
+                        existed_dst = target.exists() and target.is_file()
+                        old_dst_bytes = target.read_bytes() if existed_dst else None
+                        shutil.copy2(sp, target)
+                        new_bytes = target.read_bytes()
+                        new_sz = len(new_bytes)
+                        if existed_dst and old_dst_bytes is not None:
+                            undo_log.record_edit(target.resolve(), old_dst_bytes, new_bytes, note="AI move_or_copy (copy overwrite)")
+                        else:
+                            undo_log.record_create(target.resolve(), new_sz, note="AI move_or_copy (copy)")
+                total_new += new_sz
+                moved_or_copied.append({
+                    "src": str(sp),
+                    "dst": str(target.resolve()),
+                    "size_summary": format_size_delta(prev_sz, new_sz),
+                })
+
+            if moved_or_copied:
+                undo_log.save(retention_days=cfg.retention_days)
+
+            if not is_batch and moved_or_copied:
+                one = moved_or_copied[0]
+                return {
+                    "ok": True,
+                    "mode": mode,
+                    "conflict": conflict,
+                    "src": one["src"],
+                    "dst": one["dst"],
+                    "size_summary": one["size_summary"],
+                    "count": 1,
+                }, False
+
             return {
-                "ok": True,
+                "ok": bool(moved_or_copied) or bool(skipped),
                 "mode": mode,
-                "src": str(src),
-                "dst": str(dst.resolve()),
-                "size_summary": format_size_delta(prev_sz, new_sz),
+                "conflict": conflict,
+                "count": len(moved_or_copied),
+                "skipped_count": len(skipped),
+                "dst": str(dst_base.resolve()),
+                "size_summary": format_size_delta(total_prev, total_new),
+                "items": moved_or_copied[:50],
+                "skipped": skipped[:25],
             }, False
 
         if name == "archive_files":
@@ -2173,6 +2413,99 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 "stdout_truncated": out_trunc,
                 "stderr_truncated": err_trunc,
                 "saved_path": saved_path,
+            }, False
+
+        if name == "view_recycle_bin":
+            _, real_home, uid = get_real_user_info()
+            xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+            candidate_trashes: list[Path] = []
+            if xdg_data:
+                candidate_trashes.append(Path(xdg_data) / "Trash")
+            default_trash = real_home / ".local" / "share" / "Trash"
+            if default_trash not in candidate_trashes:
+                candidate_trashes.append(default_trash)
+
+            extra_raw = str(args.get("extra_path", "")).strip()
+            if extra_raw:
+                ep = _resolve_user_path(extra_raw)
+                if (ep / "files").is_dir():
+                    candidate_trashes.insert(0, ep)
+                elif uid is not None and (ep / f".Trash-{uid}" / "files").is_dir():
+                    candidate_trashes.insert(0, ep / f".Trash-{uid}")
+
+            items: list[dict[str, Any]] = []
+            checked: list[str] = []
+            seen_roots: set[str] = set()
+            for tr in candidate_trashes:
+                key = str(tr)
+                if key in seen_roots:
+                    continue
+                seen_roots.add(key)
+                checked.append(key)
+                items.extend(_scan_freedesktop_trash(tr))
+
+            # Also include DysFunc's own quarantine folders when present on extra_path / workspace
+            dysfunc_trash_items: list[dict[str, Any]] = []
+            q_roots: list[Path] = []
+            if extra_raw:
+                q_roots.append(_resolve_user_path(extra_raw))
+            if cfg.default_workspace and Path(cfg.default_workspace).is_dir():
+                q_roots.append(Path(cfg.default_workspace))
+            seen_q: set[str] = set()
+            for qr in q_roots:
+                try:
+                    q_key = str(qr.resolve())
+                except OSError:
+                    q_key = str(qr)
+                if q_key in seen_q:
+                    continue
+                seen_q.add(q_key)
+                if (qr / ".dysfunc_trash").is_dir():
+                    checked.append(str(qr / ".dysfunc_trash"))
+                    for fp, sz in list_quarantine(qr.resolve()):
+                        dysfunc_trash_items.append({
+                            "name": fp.name,
+                            "path": str(fp),
+                            "original_path": str(qr.resolve()),
+                            "deleted_at": "",
+                            "kind": "file",
+                            "size_bytes": sz,
+                            "size_human": format_bytes(sz),
+                            "source": str(qr / ".dysfunc_trash"),
+                        })
+
+            all_items = items + dysfunc_trash_items
+            q_pat = str(args.get("query", "")).strip()
+            if q_pat:
+                try:
+                    rx = re.compile(q_pat, re.IGNORECASE)
+                    all_items = [it for it in all_items if rx.search(it["name"]) or rx.search(it["original_path"])]
+                except re.error:
+                    ql = q_pat.casefold()
+                    all_items = [it for it in all_items if ql in it["name"].casefold() or ql in it["original_path"].casefold()]
+
+            sort_by = str(args.get("sort_by", "date_desc")).lower()
+            if sort_by == "date_asc":
+                all_items.sort(key=lambda x: x.get("deleted_at", ""))
+            elif sort_by == "size_desc":
+                all_items.sort(key=lambda x: int(x.get("size_bytes", 0)), reverse=True)
+            elif sort_by == "name":
+                all_items.sort(key=lambda x: x.get("name", "").casefold())
+            else:
+                all_items.sort(key=lambda x: x.get("deleted_at", ""), reverse=True)
+
+            limit = min(250, max(1, int(args.get("limit", 60))))
+            total_bytes = sum(int(x.get("size_bytes", 0)) for x in all_items)
+            return {
+                "ok": True,
+                "trash_dir": str(candidate_trashes[0]) if candidate_trashes else "",
+                "checked_locations": checked,
+                "count": len(all_items),
+                "desktop_trash_count": len(items),
+                "dysfunc_trash_count": len(dysfunc_trash_items),
+                "total_bytes": total_bytes,
+                "total_human": format_bytes(total_bytes),
+                "items": all_items[:limit],
             }, False
 
     except Exception as exc:

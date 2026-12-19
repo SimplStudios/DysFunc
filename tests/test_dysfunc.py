@@ -868,7 +868,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("2.4.5", buf_v.getvalue())
+            self.assertIn("2.4.6", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1790,8 +1790,8 @@ class DysFuncTests(unittest.TestCase):
         self.assertIn("\r\033[2K", tty_text)
         self.assertIn("[1/", tty_text)
         self.assertIn("▸ thought #7", tty_text)
-        # Every beat is comfortably readable (no 0.055s flash!)
-        self.assertTrue(all(s >= 0.40 for s in sleeps), f"Sleeps too fast: {sleeps}")
+        # Every beat is brisk and readable (~0.14s-0.38s) — not a 0.055s flash or sluggish 0.75s stall
+        self.assertTrue(all(0.14 <= s <= 0.40 for s in sleeps), f"Unexpected stream sleeps: {sleeps}")
 
         # Non-TTY fallback prints only the single latest chunk summary
         buf_nt = io.StringIO()
@@ -1801,6 +1801,136 @@ class DysFuncTests(unittest.TestCase):
         self.assertEqual(len(nt_lines), 1)
         self.assertIn("▸ thought #8", nt_lines[0])
         self.assertLessEqual(visible_len(nt_lines[0]), _chat_rule_width() + 20)
+
+    def test_v246_downloads_move_copy_recycle_bin_prompt_and_nonblocking_stream(self) -> None:
+        import io
+        import time
+        import unittest.mock
+        from contextlib import redirect_stdout
+        from dysfunc_cli.ai_agent import ThoughtStreamer, build_system_prompt
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+
+        fake_home = self.tmp / "home_v246"
+        dl = fake_home / "Downloads"
+        ws = self.tmp / "ws_v246"
+        dst = self.tmp / "organized_v246"
+        dl.mkdir(parents=True)
+        ws.mkdir(parents=True)
+        (dl / "song1.mp3").write_bytes(b"mp3-one")
+        (dl / "song2.mp3").write_bytes(b"mp3-two")
+        (dl / "notes.txt").write_text("hello downloads", encoding="utf-8")
+
+        # 1. Batch glob move/copy using friendly "Downloads" shorthand + conflict="rename"
+        cfg_write = DysFuncConfig(
+            default_workspace=str(ws),
+            permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+        )
+        with unittest.mock.patch(
+            "dysfunc_cli.ai_tools.get_real_user_info",
+            return_value=("tester", fake_home, 1000),
+        ):
+            r_copy, _ = execute_tool(
+                "move_or_copy",
+                {"src": "Downloads/*.mp3", "dst": str(dst / "Music"), "mode": "copy", "conflict": "rename"},
+                cfg_write,
+            )
+            self.assertTrue(r_copy["ok"], r_copy)
+            self.assertEqual(r_copy["count"], 2)
+            self.assertTrue((dst / "Music" / "song1.mp3").exists())
+            self.assertTrue((dl / "song1.mp3").exists())  # copy keeps originals
+
+            # Collision with conflict="rename" creates "song1 (1).mp3"
+            r_copy2, _ = execute_tool(
+                "move_or_copy",
+                {"sources": ["Downloads/song1.mp3"], "dst": str(dst / "Music"), "mode": "copy", "conflict": "rename"},
+                cfg_write,
+            )
+            self.assertTrue(r_copy2["ok"], r_copy2)
+            self.assertTrue((dst / "Music" / "song1 (1).mp3").exists())
+
+            # Move single file from Downloads shorthand
+            r_mv, _ = execute_tool(
+                "move_or_copy",
+                {"src": "Downloads/notes.txt", "dst": str(dst / "Docs" / "notes.txt"), "mode": "move"},
+                cfg_write,
+            )
+            self.assertTrue(r_mv["ok"], r_mv)
+            self.assertFalse((dl / "notes.txt").exists())
+            self.assertTrue((dst / "Docs" / "notes.txt").exists())
+
+            # 2. view_recycle_bin is Admin-only (blocked when Admin=OFF)
+            r_denied, _ = execute_tool("view_recycle_bin", {}, cfg_write)
+            self.assertFalse(r_denied["ok"])
+            self.assertIn("ADMIN", r_denied["error"])
+
+            # Populate fake Linux desktop Recycle Bin (~/.local/share/Trash)
+            trash_files = fake_home / ".local" / "share" / "Trash" / "files"
+            trash_info = fake_home / ".local" / "share" / "Trash" / "info"
+            trash_files.mkdir(parents=True)
+            trash_info.mkdir(parents=True)
+            (trash_files / "old report.pdf").write_bytes(b"pdfdata123")
+            (trash_info / "old report.pdf.trashinfo").write_text(
+                "[Trash Info]\nPath=/home/tester/Downloads/old%20report.pdf\nDeletionDate=2026-12-19T12:00:00\n",
+                encoding="utf-8",
+            )
+            (trash_files / "clip.mp4").write_bytes(b"x" * 50)
+            (trash_info / "clip.mp4.trashinfo").write_text(
+                "[Trash Info]\nPath=/home/tester/Videos/clip.mp4\nDeletionDate=2026-12-18T09:30:00\n",
+                encoding="utf-8",
+            )
+
+            cfg_admin = DysFuncConfig(
+                default_workspace=str(ws),
+                permissions=AIPermissions(open=True, read=True, write=True, admin=True),
+            )
+            old_xdg = os.environ.pop("XDG_DATA_HOME", None)
+            try:
+                r_bin, _ = execute_tool("view_recycle_bin", {"sort_by": "size_desc"}, cfg_admin)
+            finally:
+                if old_xdg is not None:
+                    os.environ["XDG_DATA_HOME"] = old_xdg
+            self.assertTrue(r_bin["ok"], r_bin)
+            self.assertEqual(r_bin["desktop_trash_count"], 2)
+            self.assertEqual(r_bin["items"][0]["name"], "clip.mp4")
+            self.assertEqual(r_bin["items"][1]["original_path"], "/home/tester/Downloads/old report.pdf")
+
+            # Filter query matches decoded original path
+            old_xdg = os.environ.pop("XDG_DATA_HOME", None)
+            try:
+                r_filt, _ = execute_tool("view_recycle_bin", {"query": "old report"}, cfg_admin)
+            finally:
+                if old_xdg is not None:
+                    os.environ["XDG_DATA_HOME"] = old_xdg
+            self.assertEqual(r_filt["count"], 1)
+
+        # 3. System prompt encourages natural human tone, proactive MEMORY/PREFERENCES, & new tools
+        sp = build_system_prompt(cfg_admin, ws)
+        self.assertIn("NEVER SOUND ROBOTIC", sp)
+        self.assertIn("CONSTANTLY UPDATE MEMORY", sp)
+        self.assertIn("update_preferences", sp)
+        self.assertIn("view_recycle_bin", sp)
+        self.assertIn("Downloads/*.pdf", sp)
+
+        # 4. Non-blocking ThoughtStreamer returns immediately & releases without holding replies hostage
+        class _FakeTTY(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        fake_out = _FakeTTY()
+        long_thought = " ".join(f"checking_step_{i}_carefully" for i in range(40))
+        with unittest.mock.patch("sys.stdout", fake_out):
+            streamer = ThoughtStreamer(Style(enabled=False))
+            t0 = time.monotonic()
+            streamer.start(long_thought, mode="stream", duration_sec=3.2, thought_index=1)
+            start_elapsed = time.monotonic() - t0
+            self.assertLess(start_elapsed, 0.25, f"ThoughtStreamer blocked start: {start_elapsed:.3f}s")
+            # Release immediately — must NOT wait for all chunks to finish sleeping!
+            t1 = time.monotonic()
+            streamer.release_and_summarize()
+            release_elapsed = time.monotonic() - t1
+            self.assertLess(release_elapsed, 0.30, f"ThoughtStreamer held reply hostage: {release_elapsed:.3f}s")
+        self.assertIn("▸ thought #1", fake_out.getvalue())
 
 
 if __name__ == "__main__":

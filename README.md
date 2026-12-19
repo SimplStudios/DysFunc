@@ -8,7 +8,7 @@
  |____/ \__, |___/ |_|   \__,_|_| |_|\___|
         |___/
 
-  Welcome to DysFunc!  v2.4.5 · Linux CLI
+  Welcome to DysFunc!  v2.4.6 · Linux CLI
   Organize your digital life
 ```
 
@@ -28,7 +28,12 @@ curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.s
 
 > On most Linux distros, `sudo` strips `~/.local/bin` via `secure_path`. Use `sudo ~/.local/bin/dysfunc` for `--user` / `pipx` installs, or install system-wide with the main command above. Run `hash -r` if your shell cached an old lookup.
 
-## What's New in v2.4.5
+## What's New in v2.4.6
+
+- **Downloads & Batch Move/Copy:** `move_or_copy` now supports shorthand folders (`Downloads`, `Desktop`, `Documents`, `Music`, `Pictures`, `Videos`), batch `sources`, glob patterns (`Downloads/*.zip`), and `conflict` policies (`skip`, `rename`, `overwrite`) with Undo/Redo receipts.
+- **Admin Recycle Bin Viewer:** New Admin-gated `view_recycle_bin` tool inspects Linux desktop Trash (`~/.local/share/Trash/files` + `.trashinfo` original paths & deletion dates) and workspace `.dysfunc_trash` (off by default unless Admin is ON).
+- **Natural Voice & Auto-Updating Memory:** Rewrote DysFunc AI's persona so it sounds like a sharp human friend instead of a scripted bot, and instructed it to continuously update `MEMORY.md` with lasting facts and `PREFERENCES.md` whenever you ask it to act a certain way.
+- **Faster, Non-Blocking Thought Stream:** Sped up speed-reader pacing (`~0.14s–0.38s` per beat) and moved it to a background thread so the AI keeps running tools and never holds replies hostage waiting for the stream to finish.
 
 - **Clean Wrapped Markdown in AI Chat:** Repairs double-escaped `\n\n` / `\"` prose (while leaving code blocks untouched), styles bullet and numbered lists, and word-wraps long lines cleanly inside the bordered AI card.
 - **Bold AI Model Header & Aligned Borders:** Highlights the active model name in bold inside the `DYSFUNC AI · <model>` header with pixel-aligned box edges.

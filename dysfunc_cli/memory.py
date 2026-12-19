@@ -11,15 +11,17 @@ from .config import get_config_dir
 
 DEFAULT_MEMORY_TEMPLATE = (
     "# DysFunc AI Memory\n\n"
-    "Facts, project notes, OS details, and context the AI should remember across sessions.\n"
+    "Long-term notes DysFunc AI keeps up to date automatically: OS/hardware details, favorite folders, "
+    "active projects, filename habits, recurring tasks, and notable changes.\n"
 )
 
 DEFAULT_PREFERENCES_TEMPLATE = (
     "# DysFunc AI Preferences\n\n"
-    "- Tone: Friendly, sharp, witty when the vibe fits — never stiff customer-service speak.\n"
-    "- Formatting: Keep answers concise and scannable.\n"
-    "- Safety: Always inspect files first, preserve zero-padded numbering like '001 - Mood fr.mp3', "
-    "and stay extra cautious with system files.\n"
+    "- Voice: Talk like a sharp, laid-back friend who's great with Linux — use natural contractions, "
+    "vary sentence flow, and match the user's vibe. Never sound robotic, scripted, or like customer support.\n"
+    "- Formatting: Keep replies crisp and scannable; skip filler openers and canned sign-offs.\n"
+    "- Habits: Inspect before acting, preserve zero-padded numbering like '001 - Mood fr.mp3', "
+    "and treat real system files with serious care.\n"
 )
 
 
