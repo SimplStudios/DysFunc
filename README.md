@@ -2,6 +2,8 @@
 
 **v3.5.9** · Organize your digital life · Made by **SimplStudios**
 
+**DysFunction** is a free, and open-source alternative to Claude Code and Cowork!
+
 **DysFunction turns a messy drive into a clean one in minutes.** It hunts down duplicates, corrupted files, and junk, then sorts, renumbers, and renames everything so your files and folders finally behave. Prefer to just *tell* it what you want? Plug in any AI provider (Cohere, Gemini, Groq, OpenRouter, or a local Ollama) and let the built-in agent do the work for you. Every change is backed by one-command **Undo/Redo**, zero dependencies, and zero subscriptions, so you can run it on anything without fear of breaking a thing. It not only organizes your system, but other systems too! Plug in a phone, mp3 player, dvd, anything, and you can organize your files in a matter of minutes! Take back your life with **DysFunction**
 
 ---
