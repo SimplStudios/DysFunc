@@ -1,4 +1,4 @@
-"""Interactive Linux terminal UI: arrow-key menus, multi-toggles, and friendly prompts."""
+"""Interactive cross-platform terminal UI: arrow-key menus, multi-toggles, and friendly prompts."""
 
 from __future__ import annotations
 
@@ -6,9 +6,19 @@ import os
 import re
 import select
 import sys
-import termios
-import tty
 from dataclasses import dataclass
+
+try:
+    import termios
+    import tty
+except ImportError:  # Windows uses msvcrt
+    termios = None  # type: ignore[assignment]
+    tty = None  # type: ignore[assignment]
+
+try:
+    import msvcrt  # type: ignore[import-not-found]
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
 
 from .ascii_art import Style, terminal_width
 
@@ -44,7 +54,9 @@ def _truncate_plain(text: str, max_len: int) -> str:
     return text[: max_len - 1] + "…"
 
 
-def _can_use_raw_tty() -> bool:
+def _can_use_posix_tty() -> bool:
+    if termios is None or tty is None:
+        return False
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return False
     term = os.environ.get("TERM", "").lower()
@@ -55,6 +67,59 @@ def _can_use_raw_tty() -> bool:
         return True
     except (termios.error, OSError, ValueError):
         return False
+
+
+def _can_use_win_tty() -> bool:
+    if msvcrt is None:
+        return False
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _can_use_raw_tty() -> bool:
+    return _can_use_posix_tty() or _can_use_win_tty()
+
+
+def _read_key_win() -> str:
+    """Read a single keypress on Windows using msvcrt (arrows, Enter, Space, Esc, q)."""
+    ch = msvcrt.getwch()  # type: ignore[attr-defined]
+    if ch == "\x03":
+        raise KeyboardInterrupt
+    if ch in ("\r", "\n"):
+        return "ENTER"
+    if ch == " ":
+        return "SPACE"
+    if ch == "\x1b":
+        return "ESC"
+    if ch in ("\x00", "\xe0"):
+        code = msvcrt.getwch()  # type: ignore[attr-defined]
+        return {"H": "UP", "P": "DOWN", "M": "RIGHT", "K": "LEFT"}.get(code, "OTHER")
+    if ch in ("k", "K"):
+        return "UP"
+    if ch in ("j", "J"):
+        return "DOWN"
+    if ch in ("q", "Q"):
+        return "QUIT"
+    return ch
+
+
+def _read_next_key() -> str:
+    if _can_use_win_tty() and not _can_use_posix_tty():
+        return _read_key_win()
+    return _read_key(sys.stdin.fileno())
+
+
+def _raw_cbreak_session() -> tuple[int | None, object | None]:
+    if _can_use_posix_tty():
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+        return fd, old
+    return None, None
+
+
+def _restore_tty_session(fd: int | None, old_settings: object | None) -> None:
+    if fd is not None and old_settings is not None and termios is not None:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
 
 def _read_key(fd: int) -> str:
@@ -152,8 +217,6 @@ def select_menu(
                 return items[num - 1]
         return None
 
-    fd = sys.stdin.fileno()
-    old_settings = termios.tcgetattr(fd)
     width = terminal_width()
     rendered_lines = 0
 
@@ -189,11 +252,11 @@ def select_menu(
 
     sys.stdout.write("\033[?25l")
     sys.stdout.flush()
+    fd, old_settings = _raw_cbreak_session()
     try:
-        tty.setcbreak(fd)
         _render()
         while True:
-            key = _read_key(fd)
+            key = _read_next_key()
             if key == "UP":
                 selected = (selected - 1) % len(items)
                 _render()
@@ -209,7 +272,7 @@ def select_menu(
                 _clear_block(rendered_lines)
                 return None
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+        _restore_tty_session(fd, old_settings)
         sys.stdout.write("\033[?25h")
         sys.stdout.flush()
 
@@ -256,8 +319,6 @@ def toggle_menu(
                         state[num - 1].checked = not state[num - 1].checked
         return state
 
-    fd = sys.stdin.fileno()
-    old_settings = termios.tcgetattr(fd)
     width = terminal_width()
     rendered_lines = 0
 
@@ -297,11 +358,11 @@ def toggle_menu(
 
     sys.stdout.write("\033[?25l")
     sys.stdout.flush()
+    fd, old_settings = _raw_cbreak_session()
     try:
-        tty.setcbreak(fd)
         _render()
         while True:
-            key = _read_key(fd)
+            key = _read_next_key()
             if key == "UP":
                 selected = (selected - 1) % (len(state) + 1)
                 _render()
@@ -319,14 +380,13 @@ def toggle_menu(
                 if selected == confirm_row:
                     _clear_block(rendered_lines)
                     return state
-                # Pressing Enter on an option row toggles it too (super intuitive!)
                 state[selected].checked = not state[selected].checked
                 _render()
             elif key in ("QUIT", "ESC", "EOF"):
                 _clear_block(rendered_lines)
                 return None
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+        _restore_tty_session(fd, old_settings)
         sys.stdout.write("\033[?25h")
         sys.stdout.flush()
 
@@ -395,8 +455,6 @@ def pager_view(
         return
 
     page = 0
-    fd = sys.stdin.fileno()
-    old_settings = termios.tcgetattr(fd)
     width = terminal_width()
     rendered_lines = 0
 
@@ -422,11 +480,11 @@ def pager_view(
 
     sys.stdout.write("\033[?25l")
     sys.stdout.flush()
+    fd, old_settings = _raw_cbreak_session()
     try:
-        tty.setcbreak(fd)
         _render()
         while True:
-            key = _read_key(fd)
+            key = _read_next_key()
             if key in ("RIGHT", "DOWN", "n", "N", "SPACE"):
                 if page < total_pages - 1:
                     page += 1
@@ -440,7 +498,7 @@ def pager_view(
                 print(f"  {style.dim(title)} {style.dim(f'(reviewed {len(rows)} items)')}")
                 return
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+        _restore_tty_session(fd, old_settings)
         sys.stdout.write("\033[?25h")
         sys.stdout.flush()
 

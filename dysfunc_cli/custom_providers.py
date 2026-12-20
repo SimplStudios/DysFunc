@@ -123,7 +123,7 @@ def _chown_if_sudo(path: Path) -> None:
                 gid = pwd.getpwuid(uid).pw_gid
                 os.chown(path.parent, uid, gid)
                 os.chown(path, uid, gid)
-            except (OSError, KeyError):
+            except (ImportError, OSError, KeyError):
                 pass
 
 

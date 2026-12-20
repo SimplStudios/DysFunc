@@ -3,19 +3,21 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "dysfunc"
-version = "2.4.6"
-description = "Organize your digital life — lightweight Linux file organizer & completely free Claude Code alternative with zero dependencies."
+name = "dysfunction"
+version = "3.5.8"
+description = "DysFunction by SimplStudios — free, open-source cross-platform file organizer and alternative to Claude Code / Claude Cowork (CLI command: dysfunc)."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.8"
-keywords = ["linux", "cli", "terminal", "file-organizer", "duplicates", "mp3", "cleanup"]
+keywords = ["cli", "terminal", "file-organizer", "duplicates", "mp3", "cleanup", "linux", "macos", "windows"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
   "Intended Audience :: End Users/Desktop",
   "License :: OSI Approved :: MIT License",
   "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS :: MacOS X",
+  "Operating System :: Microsoft :: Windows",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.8",

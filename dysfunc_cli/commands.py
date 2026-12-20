@@ -1,4 +1,4 @@
-"""Standalone DysFunc subcommands: help, rm, dupes, check, music, sort, rename, prune, stats, find, info, trash, undo."""
+"""Standalone DysFunction subcommands (CLI: dysfunc): help, rm, dupes, check, music, sort, rename, prune, stats, find, info, trash, undo, ai, settings, update, jobs."""
 
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ COMMAND_HELP_TOPICS: dict[str, tuple[str, list[str], list[str]]] = {
         ["Shows: inode, octal mode, size, mtime, format signature, SHA-256 (<=256MB), ID3 tags"],
     ),
     "trash": (
-        "Inspect, restore, or purge DysFunc's safe quarantine (.dysfunc_trash).",
+        "Inspect, restore, or purge DysFunction's safe quarantine (.dysfunc_trash).",
         [
             "dysfunc trash [path]                    List quarantined items & total size",
             "dysfunc trash [path] --restore          Roll back via .dysfunc-undo.json",
@@ -163,7 +163,7 @@ COMMAND_HELP_TOPICS: dict[str, tuple[str, list[str], list[str]]] = {
         ["dysfunc undo [path] [--dry-run] [-y]"],
         [
             "Reads `.dysfunc-undo.json` and writes `.dysfunc-redo.json` with prev/new sizes.",
-            "Note: Linux system files cannot be undone by DysFunc — use Timeshift instead.",
+            "Note: OS system files cannot be undone by DysFunction — use system backups/Timeshift.",
         ],
     ),
     "redo": (
@@ -172,7 +172,7 @@ COMMAND_HELP_TOPICS: dict[str, tuple[str, list[str], list[str]]] = {
         ["Shows previous → current file sizes and restores `.dysfunc-undo.json`"],
     ),
     "ai": (
-        "Launch DysFunc AI Agent — create files, edit code/metadata, archive, diff & organize drives.",
+        "Launch DysFunction AI Agent — files, code, Tavily web search, virtual shell jobs & drives.",
         [
             "dysfunc ai                              Start AI Agent in default workspace (or cwd)",
             "dysfunc ai -p /path/to/project          Start session pointed at a folder/drive",
@@ -180,15 +180,16 @@ COMMAND_HELP_TOPICS: dict[str, tuple[str, list[str], list[str]]] = {
         ],
         [
             "Providers: Cohere, Gemini, Groq, OpenRouter & custom (~/.config/dysfunc/PROVIDERS.md)",
-            "Live models + auto API key rotation! Docs: docs/AI_GUIDE.md & docs/CUSTOM_PROVIDERS.md",
-            "Slash cmds: /provider, /keys, /model, /think, /memory, /prefs, /workspace, /undo, /redo",
+            "Live models (newest first) + API key rotation + Tavily web search & site inspection",
+            "Virtual shell keeps long commands alive + seamless sudo password passthrough",
+            "Slash cmds: /search, /inspect, /tavily, /jobs, /provider, /keys, /model, /think, /undo",
             "Permissions: Open (ON), Read (ON), Write (ON), Admin (OFF by default)",
         ],
     ),
     "settings": (
-        "Configure AI provider, key ring & rotation, live models, default folders, thinking, perms & updates.",
+        "Configure AI provider, key ring, live models, Tavily search, folders, perms & updates.",
         ["dysfunc settings", "dysfunc config"],
-        ["Stored securely at ~/.config/dysfunc/config.json (0600) · custom providers in PROVIDERS.md"],
+        ["Stored securely with chmod 0600 · custom providers in PROVIDERS.md"],
     ),
     "update": (
         "Check GitHub (SimplStudios/DysFunc) for a newer release and auto-update.",
@@ -196,9 +197,27 @@ COMMAND_HELP_TOPICS: dict[str, tuple[str, list[str], list[str]]] = {
         ["Also runs automatically on launch (configurable in `dysfunc settings`)"],
     ),
     "jobs": (
-        "List recent DysFunc undo/redo receipts & remaining retention window (1–5+ days).",
+        "List recent DysFunction undo/redo receipts & remaining retention window (1–5+ days).",
         ["dysfunc jobs", "dysfunc jobs --prune"],
         ["Default retention: 3 days (configurable 1–5 days, custom, or keep forever)"],
+    ),
+    "go": (
+        "Run customizable, chained one-sweep commands (with user-saved shortcuts!).",
+        [
+            "dysfunc go delete d-files x             Quarantine duplicate files immediately",
+            "dysfunc go delete file.txt d-files x    Delete specific file + dupes in one go",
+            "dysfunc go in ~/Downloads delete j-files d-files hash sort type clean x",
+            "dysfunc go delete *.tmp old:30d big:50M e-dirs x",
+            "dysfunc go tidy x                       Run built-in 'tidy' shortcut",
+            "dysfunc go save myrun \"delete j-files d-files sort type clean\"",
+            "dysfunc go aliases                      Show built-in + your custom shortcuts",
+            "dysfunc go drop myrun                   Remove a custom shortcut",
+        ],
+        [
+            "Shorthands: d-files (dupes), c-files (corrupt), j-files (junk), e-files (0-byte),",
+            "            e-dirs (empty folders), x (run now), p/preview (dry-run), perm (no trash),",
+            "            h/hash (SHA-256), g/global (cross-folder), r/deep (recursive)",
+        ],
     ),
 }
 
@@ -228,8 +247,9 @@ def render_help(style: Style, topic: str | None = None) -> str:
 
     lines = [
         "",
-        f"  {style.bright_cyan(style.bold('DysFunc'))} {style.dim(f'v{__version__} — {__tagline__} · free Claude Code alternative for Linux')}",
-        f"  {style.dim('─' * 60)}",
+        f"  {style.bright_cyan(style.bold('DysFunction'))} {style.dim(f'v{__version__} by SimplStudios — free, open-source file organizer & Claude Code alternative')}",
+        f"  {style.dim('Linux · macOS · Windows  ·  CLI command: dysfunc')}",
+        f"  {style.dim('─' * 68)}",
         "",
         f"  {style.bold('Modes & Setup')}",
         f"    {style.cyan('dysfunc')}                Choose Manual wizard or Automatic (AI) mode",
@@ -237,7 +257,8 @@ def render_help(style: Style, topic: str | None = None) -> str:
         f"    {style.cyan('dysfunc manual')}         Jump straight to the 3-phase manual wizard",
         f"    {style.cyan('dysfunc settings')}       Providers, key ring, live models, folders, perms, updates",
         f"    {style.cyan('dysfunc update')}         Check & auto-update from GitHub",
-        f"    {style.cyan('sudo dysfunc')}           Elevated access for USB/SD/MP3 mounts",
+        f"    {style.cyan('dysfunc go <chain...>')}  Customizable one-sweep (e.g. go delete d-files x)",
+        f"    {style.cyan('sudo dysfunc')}           Elevated access (or Run as Admin on Windows)",
         "",
         f"  {style.bold('Deletion & Cleanup')}",
         f"    {style.cyan('dysfunc rm')}             Delete single, bulk, filtered, or all files safely",
@@ -1118,7 +1139,7 @@ def cmd_update(argv: list[str], style: Style) -> int:
         print(f"\n  {style.yellow('!')} Update check failed: {res.error}")
         return 1
     if not res.update_available:
-        print(f"\n  {style.bright_green('✓')} DysFunc v{res.current_version} is already up to date (latest: v{res.latest_version}).")
+        print(f"\n  {style.bright_green('✓')} DysFunction v{res.current_version} is already up to date (latest: v{res.latest_version}).")
         return 0
     print(f"\n  {style.bright_yellow('↑')} Update available: v{res.current_version} → {style.bright_green(f'v{res.latest_version}')}")
     if args.check_only:
@@ -1143,7 +1164,7 @@ def cmd_jobs(argv: list[str], style: Style) -> int:
     cfg = load_config()
     jobs = load_jobs()
     ret_lbl = "forever" if cfg.retention_days == 0 else f"{cfg.retention_days} day(s)"
-    print(render_section_header(style, "Recent DysFunc Jobs", f"retention policy: {ret_lbl}"))
+    print(render_section_header(style, "Recent DysFunction Jobs", f"retention policy: {ret_lbl}"))
     if not jobs:
         print(f"  {style.dim('No saved undo manifests yet.')}")
         return 0
@@ -1173,8 +1194,23 @@ def cmd_jobs(argv: list[str], style: Style) -> int:
     return 0
 
 
+def cmd_go(argv: list[str], style: Style) -> int:
+    from .config import load_config
+    from .go_runner import execute_go_plan, handle_go_management, merged_go_aliases, parse_go_tokens
+
+    handled = handle_go_management(argv, style)
+    if handled is not None:
+        return handled
+
+    cfg = load_config()
+    plan = parse_go_tokens(argv, default_target=Path.cwd(), aliases=merged_go_aliases(cfg))
+    ok, _info = execute_go_plan(plan, style=style)
+    return 0 if ok else 1
+
+
 SUBCOMMANDS = {
     "help": cmd_help,
+    "go": cmd_go,
     "ai": cmd_ai,
     "agent": cmd_ai,
     "settings": cmd_settings,

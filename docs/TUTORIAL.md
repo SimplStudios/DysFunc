@@ -1,8 +1,9 @@
-# DysFunc Complete Technical Tutorial & Reference (v2.4.6)
+# DysFunction Complete Technical Tutorial & Reference (v3.5.8)
 
-Everything DysFunc can do, how it works under the hood, every CLI command and flag, the complete AI agent tool catalog, terminal execution controls, Undo/Redo receipt schemas, and step-by-step recipes — all in one place.
+Made by **SimplStudios** — free, open-source file organizer and alternative to Claude Code / Claude Cowork (CLI command: **`dysfunc`**).
+Runs on **Linux, macOS, and Windows** with zero external pip dependencies.
 
-> **AI Self-Reference:** DysFunc AI can read this manual anytime using the built-in `read_docs(doc="tutorial", query="...")` tool.
+> **AI Self-Reference:** DysFunction AI can read this manual anytime using `read_docs(doc="tutorial", query="...")`.
 
 ---
 
@@ -26,7 +27,7 @@ Everything DysFunc can do, how it works under the hood, every CLI command and fl
 
 ## 1. Architecture & Design Philosophy
 
-DysFunc is a **Linux-only**, **zero-dependency** Python 3 (3.8+) command-line tool and free open-source Claude Code alternative focused on organizing your digital life.
+DysFunction (CLI command: `dysfunc`) is a **cross-platform (Linux, macOS, Windows)**, **zero-dependency** Python 3 (3.8+) command-line tool and free, open-source alternative to Claude Code / Claude Cowork made by **SimplStudios**.
 
 - **Runtime dependencies:** None (`dependencies = []` in `pyproject.toml`). Only Python standard library modules (`os`, `sys`, `json`, `urllib`, `subprocess`, `tarfile`, `zipfile`, `difflib`, `hashlib`, `struct`, `termios`, `shutil`, `platform`, `re`, etc.).
 - **Source layout (`dysfunc/dysfunc_cli/`):**
@@ -34,7 +35,8 @@ DysFunc is a **Linux-only**, **zero-dependency** Python 3 (3.8+) command-line to
 | Module | Responsibility |
 | --- | --- |
 | `cli.py` | Main entrypoint, mode selector (Manual vs AI), 3-phase interactive wizard, flag parsing |
-| `commands.py` | Standalone subcommands (`help`, `rm`, `dupes`, `check`, `music`, `sort`, `rename`, `prune`, `stats`, `find`, `info`, `trash`, `undo`, `redo`, `jobs`, `update`, `settings`, `ai`) |
+| `commands.py` | Standalone subcommands (`help`, `go`, `rm`, `dupes`, `check`, `music`, `sort`, `rename`, `prune`, `stats`, `find`, `info`, `trash`, `undo`, `redo`, `jobs`, `update`, `settings`, `ai`) |
+| `go_runner.py` | Customizable composable `dysfunc go` command engine with short tokens (`d-files`, `c-files`, `j-files`, `e-dirs`, `x`, `perm`, `hash`, etc.) and user-saved shortcuts |
 | `scanner.py` | Fast metadata-only `os.scandir` indexer; ignores `.git`, `.dysfunc_trash`, `.dysfunc-history`, and `dysfunc-data` |
 | `declutter.py` | Duplicate detection (same-folder, cross-folder, SHA-256 content hash), corruption checks (magic headers + JSON/ZIP parsing), junk detection |
 | `organizer.py` | Smart sequence numbering (preserves zero-pad widths like `001 - Mood fr.mp3`), ID3 music order, sort by type/date/alpha |
@@ -46,12 +48,14 @@ DysFunc is a **Linux-only**, **zero-dependency** Python 3 (3.8+) command-line to
 | `custom_providers.py` | Parses & writes `~/.config/dysfunc/PROVIDERS.md` for arbitrary OpenAI-compatible servers |
 | `ai_providers.py` | Zero-dependency REST adapters + live `/models` fetchers for Cohere, Gemini, Groq, OpenRouter & custom providers |
 | `ai_tools.py` | Permission-gated tool registry (`TOOL_SPECS`) and executors (`execute_tool`) |
-| `ai_agent.py` | Color-coded terminal chat UI, speed-reader thinking stream, key-rotation retry loop, slash commands |
-| `ai_skills.py` | 6 built-in skills + custom `~/.config/dysfunc/skills/*.md` loader |
+| `ai_agent.py` | Color-coded terminal chat UI, emoji-safe wrapping, error cards, search cards, silent token compaction, speed-reader thinking stream, key rotation, slash commands |
+| `web_search.py` | Tavily web search (`search_tool`), site inspection (`inspect_site`), native-search detection |
+| `virtual_shell.py` | Background virtual-computer shell job runner (`check_command_job`, `wait_for_command`, `stop_command_job`) + seamless POSIX PTY `sudo` password passthrough |
+| `ai_skills.py` | 6 built-in skills + custom skills loader |
 | `memory.py` | Persistent `MEMORY.md` (global + per-workspace) and `PREFERENCES.md` |
 | `markdown_render.py` | Pure-stdlib ANSI Markdown renderer (`**bold**`, `*italic*`, `` `code` ``, headings, code blocks) |
 | `updater.py` | Checks GitHub (`SimplStudios/DysFunc`) for newer semver releases and auto-updates cleanly |
-| `platform_check.py` | Linux enforcement (`uname -s == Linux`), `is_protected_path()`, and `SUDO_USER` real-user resolution |
+| `platform_check.py` | Cross-platform OS profile (Linux/macOS/Windows), Windows VT100/UTF-8 console setup, `is_protected_path()`, and `SUDO_USER` real-user resolution |
 | `spinner.py` / `ui.py` / `ascii_art.py` | Loading wheel, arrow-key menus, toggle checklists, confirmations, pager, ANSI styling |
 
 ---
@@ -121,7 +125,7 @@ Even when invoked via `sudo`, DysFunc resolves the real `SUDO_USER` home directo
 Global flags accepted across commands:
 - `--dry-run` — Preview every planned change without writing or deleting anything
 - `--no-color` — Disable ANSI escape sequences (also respects `NO_COLOR` and `TERM=dumb`)
-- `-v` / `--version` — Print `DysFunc 2.4.6` and exit
+- `-v` / `--version` — Print `DysFunction 3.5.8` and exit
 - `-h` / `--help` — Show help overview (or `dysfunc help <command>`)
 
 ### Modes & Setup
@@ -213,7 +217,7 @@ Every reversible operation appends an `UndoAction` to `.dysfunc-undo.json`:
 
 ```json
 {
-  "version": "2.4.6",
+  "version": "3.5.8",
   "root": "/home/user/Music",
   "created_at": "2026-12-19T13:30:00",
   "retention_days": 3,

@@ -1,112 +1,116 @@
-# DysFunc
+# DysFunction (`dysfunc`)
 
-```
-  ____              _____
- |  _ \ _   _ ___  |  ___|   _ _ __   ___
- | | | | | | / __| | |_ | | | | '_ \ / __|
- | |_| | |_| \__ \ |  _|| |_| | | | | (__
- |____/ \__, |___/ |_|   \__,_|_| |_|\___|
-        |___/
+**v3.5.8** · Made by **SimplStudios** · Free, open-source file organizer & alternative to Claude Code / Claude Cowork.
 
-  Welcome to DysFunc!  v2.4.6 · Linux CLI
-  Organize your digital life
-```
+Zero external pip dependencies (pure Python 3.8+ stdlib). Built and optimized for **Linux, macOS, and Windows**.
+The official app name is **DysFunction**, and the terminal command stays short and snappy: **`dysfunc`**.
 
-A lightweight, **Linux-only** file organizer & **completely free, open-source Claude Code alternative** built strictly with Python 3's standard library (zero subscriptions, zero external pip packages). Its core mission stays organizing your digital life—drives, MP3 players, duplicates, numbering, and cleanups—plus an AI terminal agent powered by **Cohere**, **Google Gemini**, **Groq**, **OpenRouter**, or **any custom OpenAI-compatible provider** (Ollama, LM Studio, Mistral, DeepSeek, etc.).
+---
 
-## Quick Install (Linux only)
+## Install
 
-```bash
+### Linux & macOS (one-liner)
+```sh
 curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.sh | sudo sh
 ```
-
-User-only (no `sudo` during install):
-
-```bash
+User-only install (no `sudo`):
+```sh
 curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.sh | sh -s -- --user
 ```
 
-> On most Linux distros, `sudo` strips `~/.local/bin` via `secure_path`. Use `sudo ~/.local/bin/dysfunc` for `--user` / `pipx` installs, or install system-wide with the main command above. Run `hash -r` if your shell cached an old lookup.
-
-## What's New in v2.4.6
-
-- **Downloads & Batch Move/Copy:** `move_or_copy` now supports shorthand folders (`Downloads`, `Desktop`, `Documents`, `Music`, `Pictures`, `Videos`), batch `sources`, glob patterns (`Downloads/*.zip`), and `conflict` policies (`skip`, `rename`, `overwrite`) with Undo/Redo receipts.
-- **Admin Recycle Bin Viewer:** New Admin-gated `view_recycle_bin` tool inspects Linux desktop Trash (`~/.local/share/Trash/files` + `.trashinfo` original paths & deletion dates) and workspace `.dysfunc_trash` (off by default unless Admin is ON).
-- **Natural Voice & Auto-Updating Memory:** Rewrote DysFunc AI's persona so it sounds like a sharp human friend instead of a scripted bot, and instructed it to continuously update `MEMORY.md` with lasting facts and `PREFERENCES.md` whenever you ask it to act a certain way.
-- **Faster, Non-Blocking Thought Stream:** Sped up speed-reader pacing (`~0.14s–0.38s` per beat) and moved it to a background thread so the AI keeps running tools and never holds replies hostage waiting for the stream to finish.
-
-- **Clean Wrapped Markdown in AI Chat:** Repairs double-escaped `\n\n` / `\"` prose (while leaving code blocks untouched), styles bullet and numbered lists, and word-wraps long lines cleanly inside the bordered AI card.
-- **Bold AI Model Header & Aligned Borders:** Highlights the active model name in bold inside the `DYSFUNC AI · <model>` header with pixel-aligned box edges.
-- **Readable Speed-Reader Stream:** Splits thoughts into comfortable word chunks and slows ticker pacing (`~0.55s–0.75s` per beat) so you can actually read thinking updates as old chunks erase in place.
-
-- **Groq, OpenRouter & Custom Providers (`.md`):** Use Groq, OpenRouter (free models bubbled to the top!), or any OpenAI-compatible server (Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek) via **`~/.config/dysfunc/PROVIDERS.md`**. Tutorial: [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md).
-- **Live Model Fetching (no stale hardcoded lists):** `/model` queries each provider's real `/models` endpoint with keyword search/filtering and offline caching (`models_cache.json`).
-- **API Key Rotation:** Add multiple API keys per provider (or comma-separated env vars). When a key hits HTTP 429 or runs out of tokens/quota, DysFunc rotates to the next backup key and retries automatically.
-- **Cleaner Provider & Key Settings:** Streamlined `dysfunc settings`, plus `/provider` and `/keys` right inside AI chat.
-- **9 New AI Tools:** `folder_tree`, `compare_folders`, `symlink_info`, `system_snapshot`, `diff_files`, `move_or_copy`, `archive_files`, `extract_archive` (with zip-slip protection), and `replace_in_files` (with `dry_run` + Undo/Redo snapshots).
-
-## DysFunc AI Agent
-
-Launch `dysfunc` and pick **Automatic (AI)**, or run:
-
-```bash
-dysfunc ai
-dysfunc settings     # Providers, key ring, live models, folders, thinking, perms, updates
+### Windows (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.ps1 | iex
+```
+Or from the extracted zip folder:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-- **Color-coded, boxed AI terminal UI:** Clear separation for **YOU** (green box), **THOUGHT** (magenta rail/drawer), **TOOL** (yellow timeline), **TERMINAL** (green/red output card), and **DYSFUNC AI** (cyan box with real ANSI Markdown).
-- **Speed-reader thinking stream:** `/think stream` overwrites a single live line in place (deleting old thought text instead of dumping a wall of text), plus `compact`, `expanded`, and `off` (saves tokens!).
-- **Enhanced terminal runner (`Admin` ON):** Runs any Linux command with `grep`, `head_lines`, `tail_lines`, ANSI stripping, `env`, `stdin_text`, `timeout`, `merge_stderr`, and saving full raw output straight to `dysfunc-data/`.
-- **Dedicated `dysfunc-data/` folder:** All generated reports (`dysfunc-report.txt`) and saved command logs live cleanly inside `<folder>/dysfunc-data/`.
-- **AI self-reference docs:** Built-in `read_docs` tool lets the AI read [`docs/TUTORIAL.md`](docs/TUTORIAL.md), [`docs/AI_GUIDE.md`](docs/AI_GUIDE.md), and [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md) anytime.
-- **Persistent `MEMORY.md` & `PREFERENCES.md`:** Remembers your OS, projects, folders, tone, humor, and habits across sessions.
-- **Undo & Redo receipts:** `.dysfunc-undo.json` and `.dysfunc-redo.json` track **previous → current file sizes** with exact byte snapshots in `.dysfunc-history/`. *(System files cannot be undone by DysFunc — use **Timeshift** on Linux.)*
-- **Granular permissions:** `Open` (ON), `Read` (ON), `Write` (ON), `Admin` (**OFF by default**).
-- Full technical manual: [`docs/TUTORIAL.md`](docs/TUTORIAL.md) · [`docs/AI_GUIDE.md`](docs/AI_GUIDE.md) · [`docs/CUSTOM_PROVIDERS.md`](docs/CUSTOM_PROVIDERS.md)
+### Uninstall
+- **Linux / macOS**: `curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/uninstall.sh | sudo sh` (or `--user`)
+- **Windows**: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall`
 
-## Commands (`dysfunc help`)
+---
 
-```bash
-dysfunc help                   # Full command overview
-dysfunc help <command>         # Examples for any command (e.g. ai, rm, music, undo, redo)
-dysfunc                        # Choose Manual wizard or Automatic (AI) mode
-dysfunc manual                 # Jump straight into the 3-phase wizard
-dysfunc ai                     # Interactive AI agent (Cohere / Gemini / Groq / OpenRouter / custom)
-dysfunc settings               # Providers, key rotation, live models, folders, perms, updates
-dysfunc update                 # Check & auto-update from GitHub
-dysfunc jobs [--prune]         # Recent undo/redo receipts & retention countdown (1–5+ days)
-dysfunc rm ...                 # Single, bulk, pattern, ext, size, age, empty, --all, -i
-dysfunc dupes [path]           # Folder-scoped, --global, --hash (SHA-256)
-dysfunc check [path]           # 0-byte, dangling symlinks & magic-byte headers
-dysfunc music [path]           # Audit/fix '001 - Mood fr.mp3', mixed sets & ID3 tags
-dysfunc sort [path] --by ...   # number | music | type | date | alpha | mtime
-dysfunc rename [path]          # FAT32 / MP3-player filename sanitizer
-dysfunc prune [path]           # Sweep empty directories bottom-up
-dysfunc stats [path]           # Disk usage breakdown, MIME bars & largest files
-dysfunc find [path] ...        # Fast os.scandir search
-dysfunc info <path>            # Inode, mode, magic header, SHA-256 & ID3 tags
-dysfunc trash [path]           # --list | --restore | --empty
-dysfunc undo [path]            # LIFO rollback (.dysfunc-undo.json → writes redo)
-dysfunc redo [path]            # Re-apply undone run (.dysfunc-redo.json)
+## What's New in v3.5.8
+- **AI Stays Warm, Natural & Focused** — legal/disclaimer files (`PRIVACY_AND_DISCLAIMER.md`, privacy notices, etc.) are **excluded from AI context** (`read_docs`, `read_file`, `search_text`) so the AI never breaks character or turns cold/preachy.
+- **AI Can Read Your Docs & Project Files** — `read_docs` now includes `changelog` and filtered `readme` alongside `tutorial`, `ai_guide`, and `custom_providers`. `MEMORY.md`, `PREFERENCES.md`, skills, docs, and built-in tools are now cleanly framed as the AI's **project files**.
+- **Customizable `dysfunc go` Command Chains** *(from v3.5.7)*:
+  - Compose fast one-sweep commands starting with `go` using short tokens, explicit files, globs, and modifiers:
+    - `dysfunc go delete d-files x` — quarantine duplicate files immediately
+    - `dysfunc go delete notes.txt d-files x` — remove specific file(s) and duplicates in one sweep
+    - `dysfunc go in ~/Downloads delete j-files d-files hash sort type clean e-dirs report x`
+    - `dysfunc go delete *.tmp old:30d big:50M perm x` — filters + permanent delete
+  - **Save your own shortcuts**: `dysfunc go save myrun "delete j-files d-files sort type clean"`, `dysfunc go aliases`, `dysfunc go drop myrun` (starter shortcuts: `tidy`, `musicfix`, `mediafix`, `declutter`).
+- **Optimized for macOS & Windows**:
+  - Native **Windows `msvcrt` arrow-key/Space/Enter menus** and automatic **VT100 ANSI + UTF-8 console enabling** on Windows 10/11.
+  - Windows drive type & volume label detection (`GetDriveTypeW` / `GetVolumeInformationW`), Windows reserved-name sanitizer (`CON`, `PRN`, `AUX`, `NUL`, `COM1–9`, `LPT1–9`), and native `install.ps1` self-updating via `dysfunc update`.
+  - macOS `/Volumes` skips internal APFS snapshots (`Preboot`, `Recovery`, `VM`, `Update`, `com.apple.*`) cleanly.
+  - OS-aware backup guidance (**Timeshift** on Linux, **Time Machine** on macOS, **File History / System Restore** on Windows).
+- **Overhauled Manual Mode**: calm, uncluttered **4-step progress bar**, **Folder Dashboard card**, built-in `go` presets, an inline prompt for custom `dysfunc go` commands, and clean boxed summary cards.
+- **Privacy Policy, Open-Source Notice & Responsibility Disclaimer**: added [PRIVACY_AND_DISCLAIMER.md](PRIVACY_AND_DISCLAIMER.md).
+
+See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
+
+---
+
+## Quick Start
+
+```sh
+dysfunc                                # Launch picker: Manual Mode or AI Mode
+dysfunc go delete d-files x            # Quarantine duplicates in one sweep
+dysfunc go tidy x                      # Shortcut: junk + dupes (SHA-256) + sort + clean + report
+dysfunc go help                        # Full token, filter & custom shortcut reference
+dysfunc ai                             # Start DysFunction AI Agent
+dysfunc manual                         # Open Manual Mode dashboard, go chains & 3-phase wizard
+dysfunc settings                       # Providers, key ring, live models, Tavily key, perms & updates
+dysfunc help                           # Full command reference
+dysfunc update                         # Check & install latest release
 ```
 
-## Undo/Redo Retention & Auto-Updates
+### AI Providers & Key Rotation
+Built-in: **Cohere**, **Gemini**, **Groq**, **OpenRouter** + any OpenAI-compatible **custom provider** via `PROVIDERS.md` (Ollama, LM Studio, vLLM, DeepSeek, Mistral, Together, Fireworks, etc.).
+Add multiple keys via `dysfunc settings` or `/keys` — DysFunction rotates automatically when a key hits rate/token limits.
 
-- `.dysfunc-undo.json`, `.dysfunc-redo.json`, and `.dysfunc-history/` are kept for **3 days by default** (configurable **1–5 days**, custom, or **0 = keep forever** in `dysfunc settings`). Check remaining timers anytime with `dysfunc jobs`.
-- DysFunc checks `github.com/SimplStudios/DysFunc` every 12 hours and auto-updates cleanly when a new release lands (toggleable in `dysfunc settings`).
+### AI Slash Commands
+| Command | Action |
+|---|---|
+| `/search <query>` | Tavily web search with clean numbered card |
+| `/inspect <url>` | Fetch & inspect readable text from a webpage |
+| `/tavily` | Set or remove your Tavily API key |
+| `/jobs` | View running & recent background shell jobs |
+| `/provider` | Switch AI provider or add a custom one |
+| `/keys` | Manage API key ring & automatic rotation |
+| `/model` | Fetch & pick a live model (newest first) |
+| `/think [mode]` | `compact` · `stream` · `expanded` · `off` (or interactive dropdown) |
+| `/permissions` | Toggle Open / Read / Write / Admin live mid-chat |
+| `/memory [note]` | View or append to persistent `MEMORY.md` |
+| `/prefs [rule]` | View or append to `PREFERENCES.md` |
+| `/undo` / `/redo` | Roll back or re-apply last workspace run |
+| `/settings` | Open full DysFunction settings |
 
-## Uninstall
+### Safety & Permissions
+- **Open**, **Read**, **Write**: ON by default.
+- **Admin**: OFF by default (gates system paths, Trash/Recycle Bin inspection, and virtual shell commands). Toggle anytime via `/permissions`.
+- All reports & saved command logs go to **`dysfunc-data/`**.
+- Regular user actions write `.dysfunc-undo.json` (and `.dysfunc-redo.json` on rollback). OS system files cannot be undone automatically — keep OS backups (**Timeshift**, **Time Machine**, or **File History / System Restore**) handy when using Admin mode.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/uninstall.sh | sudo sh
-```
+---
 
-## Run tests
+## Docs
+- [docs/TUTORIAL.md](docs/TUTORIAL.md) — full technical manual
+- [docs/AI_GUIDE.md](docs/AI_GUIDE.md) — AI Agent & permissions guide
+- [docs/CUSTOM_PROVIDERS.md](docs/CUSTOM_PROVIDERS.md) — add custom OpenAI-compatible providers
+- [CHANGELOG.md](CHANGELOG.md) — release history
+- [PRIVACY_AND_DISCLAIMER.md](PRIVACY_AND_DISCLAIMER.md) — full Privacy Policy, Open-Source Notice & Responsibility Disclaimer
 
-```bash
-python3 -m unittest discover -s tests -v
-```
+---
 
-## License
+## Trust, Safety & Open-Source Notice
 
-MIT
+**DysFunction contains no malware, spyware, or hidden tracking** and has been reviewed and tested by **SimplStudios** developers. Because DysFunction is completely free and open-source (zero external `pip` dependencies, pure Python 3 standard library), **you are welcome — and encouraged — to read the source code, inspect every script, and test it yourself** (including with `--dry-run`).
+
+Please note that **whatever you choose to do on your own device is far outside SimplStudios' control**. SimplStudios only maintains DysFunction's interactive experience, usability, and published open-source code — **not** your machine, your files, your drives, your commands, or any third-party AI model's outputs or actions. See the full [Privacy Policy & Responsibility Disclaimer](PRIVACY_AND_DISCLAIMER.md) for complete details.
+
+**License**: MIT · © SimplStudios

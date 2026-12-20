@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .platform_check import is_protected_path
+from .platform_check import backup_tool_note, is_protected_path
 from .utils import format_bytes
 
 
@@ -20,10 +20,7 @@ UNDO_FILENAME = ".dysfunc-undo.json"
 REDO_FILENAME = ".dysfunc-redo.json"
 HISTORY_DIRNAME = ".dysfunc-history"
 TRASH_DIRNAME = ".dysfunc_trash"
-TIMESHIFT_NOTE = (
-    "System files cannot be rolled back by DysFunc Undo. "
-    "For Linux system-level protection, install and use Timeshift (or Btrfs/ZFS snapshots)."
-)
+TIMESHIFT_NOTE = backup_tool_note()
 
 
 def _safe_size(path: Path) -> int | None:

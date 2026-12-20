@@ -1,7 +1,8 @@
 #!/bin/sh
-# DysFunc One-Line Installer (Linux only, POSIX sh — works with both `sh` and `bash`)
+# DysFunction One-Line Installer (Linux & macOS, POSIX sh — works with both `sh` and `bash`)
+# Made by SimplStudios — free, open-source file organizer (CLI command: dysfunc)
 #
-# Install from GitHub (Brave-style one-liner):
+# Install from GitHub:
 #   curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.sh | sudo sh
 #
 # User-only install (no sudo):
@@ -19,15 +20,19 @@ REPO_NAME="DysFunc"
 REPO_BRANCH="${DYSFUNC_BRANCH:-main}"
 ARCHIVE_URL="${DYSFUNC_ARCHIVE_URL:-https://github.com/${REPO_OWNER}/${REPO_NAME}/archive/refs/heads/${REPO_BRANCH}.tar.gz}"
 
-# Strict Linux-only check
+# Supported POSIX OS check (Linux & macOS; Windows uses install.ps1)
 OS_NAME="$(uname -s)"
-if [ "$OS_NAME" != "Linux" ]; then
-  echo ""
-  echo "Hey there! DysFunc only runs on Linux."
-  echo "Detected OS: ${OS_NAME} — stopping here so nothing weird happens."
-  echo ""
-  exit 1
-fi
+case "$OS_NAME" in
+  Linux|Darwin) ;;
+  *)
+    echo ""
+    echo "Hey there! install.sh supports Linux and macOS."
+    echo "On Windows, run install.ps1 in PowerShell instead!"
+    echo "Detected OS: ${OS_NAME}"
+    echo ""
+    exit 1
+    ;;
+esac
 
 MODE="system"
 CUSTOM_PREFIX=""
@@ -48,7 +53,8 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     -h|--help)
-      echo "DysFunc Installer (Linux)"
+      echo "DysFunction Installer by SimplStudios (Linux & macOS)"
+      echo "CLI command: dysfunc"
       echo ""
       echo "One-line GitHub install:"
       echo "  curl -fsSL https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}/install.sh | sudo sh"
@@ -69,11 +75,12 @@ done
 # Locate Python 3 (3.8+)
 if ! command -v python3 >/dev/null 2>&1; then
   echo ""
-  echo "DysFunc needs Python 3 (3.8 or newer), and I couldn't find it."
+  echo "DysFunction needs Python 3 (3.8 or newer), and I couldn't find it."
   echo "Install it with your package manager, for example:"
   echo "  Ubuntu/Debian: sudo apt install python3"
   echo "  Fedora:        sudo dnf install python3"
   echo "  Arch:          sudo pacman -S python"
+  echo "  macOS:         brew install python3"
   exit 1
 fi
 
@@ -81,7 +88,7 @@ PY_BIN="$(command -v python3)"
 PY_OK="$("$PY_BIN" -c 'import sys; print(1 if sys.version_info >= (3, 8) else 0)')"
 if [ "$PY_OK" != "1" ]; then
   PY_VER="$("$PY_BIN" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')"
-  echo "DysFunc needs Python 3.8+, but found Python ${PY_VER}. Please upgrade Python 3."
+  echo "DysFunction needs Python 3.8+, but found Python ${PY_VER}. Please upgrade Python 3."
   exit 1
 fi
 
@@ -147,26 +154,27 @@ if [ -n "${0:-}" ] && [ -f "$0" ]; then
   fi
 fi
 
-# Cool ASCII banner
+# Two-line double-bordered DysFunction ASCII banner
 cat <<'EOF'
 
-  ____              _____
- |  _ \ _   _ ___  |  ___|   _ _ __   ___
- | | | | | | / __| | |_ | | | | '_ \ / __|
- | |_| | |_| \__ \ |  _|| |_| | | | | (__
- |____/ \__, |___/ |_|   \__,_|_| |_|\___|
+  ____              _____                 _   _
+ |  _ \ _   _ ___  |  ___|   _ _ __   ___| |_(_) ___  _ __
+ | | | | | | / __| | |_ | | | | '_ \ / __| __| |/ _ \| '_ \
+ | |_| | |_| \__ \ |  _|| |_| | | | | (__| |_| | (_) | | | |
+ |____/ \__, |___/ |_|   \__,_|_| |_|\___|\__|_|\___/|_| |_|
         |___/
 
-  Welcome to DysFunc!
-  Organize your digital life
-  ─────────────────────────────────────────
+  ╔════════════════════════════════════════════════════════╗
+  ║  Welcome to DysFunction! · v3.5.8                      ║
+  ║  by SimplStudios · Organize your digital life · dysfunc║
+  ╚════════════════════════════════════════════════════════╝
 EOF
 
 if [ -z "$SOURCE_DIR" ]; then
-  echo "  Downloading DysFunc from github.com/${REPO_OWNER}/${REPO_NAME} (${REPO_BRANCH})..."
+  echo "  Downloading DysFunction from github.com/${REPO_OWNER}/${REPO_NAME} (${REPO_BRANCH})..."
 
   if ! command -v tar >/dev/null 2>&1; then
-    echo "Oops: 'tar' is needed to unpack DysFunc. Install it with your package manager."
+    echo "Oops: 'tar' is needed to unpack DysFunction. Install it with your package manager."
     exit 1
   fi
 
@@ -217,7 +225,7 @@ if [ -z "$SOURCE_DIR" ]; then
   fi
 fi
 
-echo "  Installing DysFunc into ${LIB_DIR}..."
+echo "  Installing DysFunction into ${LIB_DIR}..."
 mkdir -p "$BIN_DIR" "$LIB_DIR"
 
 # Replace any previous install cleanly (including legacy src/ layout)
@@ -227,6 +235,11 @@ cp "${SOURCE_DIR}/dysfunc" "${LIB_DIR}/dysfunc"
 if [ -d "${SOURCE_DIR}/docs" ]; then
   cp -r "${SOURCE_DIR}/docs" "${LIB_DIR}/docs"
 fi
+for extra_doc in CHANGELOG.md PRIVACY_AND_DISCLAIMER.md; do
+  if [ -f "${SOURCE_DIR}/${extra_doc}" ]; then
+    cp "${SOURCE_DIR}/${extra_doc}" "${LIB_DIR}/${extra_doc}"
+  fi
+done
 
 # Strip any cached bytecode copied from a local folder
 find "${LIB_DIR}" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true

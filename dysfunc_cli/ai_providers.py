@@ -1,13 +1,18 @@
-"""Zero-dependency REST adapters & live model fetchers for Cohere, Gemini, Groq, OpenRouter & custom providers."""
+"""Zero-dependency REST adapters, smart error diagnostics & recency-sorted live model fetchers."""
 
 from __future__ import annotations
 
 import json
+import re
+import socket
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable
 
+from . import __version__
 from .ai_tools import TOOL_SPECS
 
 
@@ -23,11 +28,26 @@ class AIResponse:
     text: str = ""
     thinking: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
-    raw_content: Any = None  # Provider-specific assistant turn payload for clean history round-tripping
+    raw_content: Any = None
 
 
 class ProviderError(RuntimeError):
-    """Raised when an AI provider API call fails cleanly."""
+    """Structured error carrying likely cause and actionable next steps."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        category: str = "provider_error",
+        cause: str = "",
+        suggestion: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.category = category
+        self.cause = cause or message
+        self.suggestion = suggestion or "Try again in a moment, or switch provider/model with `/provider` or `/model`."
 
 
 class RateLimitError(ProviderError):
@@ -39,13 +59,166 @@ class QuotaExhaustedError(ProviderError):
 
 
 def _classify_http_error(code: int, body: str, reason: str) -> ProviderError:
-    msg = f"HTTP {code}: {body or reason}"
+    snippet = re.sub(r"\s+", " ", (body or reason or "").strip())[:240]
+    msg = f"HTTP {code}: {snippet}" if snippet else f"HTTP {code}"
     low = (body or reason or "").lower()
+
     if code == 402 or any(k in low for k in ("insufficient", "quota exceeded", "billing", "credit", "out of tokens", "trial key")):
-        return QuotaExhaustedError(msg)
+        return QuotaExhaustedError(
+            msg,
+            status_code=code,
+            category="quota_exhausted",
+            cause="This API key ran out of credits or hit its billing/token quota.",
+            suggestion="Add a backup key with `/keys`, switch provider with `/provider`, or use `dysfunc manual` (0 tokens).",
+        )
     if code == 429 or any(k in low for k in ("rate limit", "too many requests", "resource_exhausted", "tokens per minute")):
-        return RateLimitError(msg)
-    return ProviderError(msg)
+        return RateLimitError(
+            msg,
+            status_code=code,
+            category="rate_limited",
+            cause="You hit the provider's requests-per-minute or tokens-per-minute limit.",
+            suggestion="Wait ~15–60 seconds, add a backup key with `/keys` for auto-rotation, or try `/think off`.",
+        )
+    if code == 401:
+        return ProviderError(
+            msg,
+            status_code=401,
+            category="invalid_api_key",
+            cause="The API key is invalid, expired, revoked, or pasted with an extra space/typo.",
+            suggestion="Check or replace your key with `/keys` (or `dysfunc settings`).",
+        )
+    if code == 403:
+        return ProviderError(
+            msg,
+            status_code=403,
+            category="forbidden",
+            cause="Your key doesn't have access to this model, or access is restricted in your region/plan.",
+            suggestion="Pick another model with `/model` or check permissions on your provider's dashboard.",
+        )
+    if code == 404:
+        return ProviderError(
+            msg,
+            status_code=404,
+            category="not_found",
+            cause="This model ID was renamed/retired, or a custom provider's base URL is slightly off.",
+            suggestion="Run `/model` to refresh the live model list, or double-check `PROVIDERS.md` for custom endpoints.",
+        )
+    if code == 408:
+        return ProviderError(
+            msg,
+            status_code=408,
+            category="timeout",
+            cause="The AI provider timed out while processing this request.",
+            suggestion="Retry the message or pick a faster model with `/model`.",
+        )
+    if code == 413:
+        return ProviderError(
+            msg,
+            status_code=413,
+            category="context_too_large",
+            cause="The conversation or file content exceeded this model's maximum request size.",
+            suggestion="Run `/clear` to start a fresh chat, or inspect smaller file slices.",
+        )
+    if code in (400, 422):
+        return ProviderError(
+            msg,
+            status_code=code,
+            category="bad_request",
+            cause="The model rejected the request format (for example, unsupported tool-calling or reasoning flags).",
+            suggestion="Try `/think off` or switch to a tool-capable model via `/model`.",
+        )
+    if code in (500, 502, 503, 504, 529):
+        return ProviderError(
+            msg,
+            status_code=code,
+            category="server_outage",
+            cause="The AI provider is temporarily overloaded or having a server outage (not your fault!).",
+            suggestion="Wait a few seconds and retry, or swap to another provider with `/provider`.",
+        )
+    return ProviderError(
+        msg,
+        status_code=code,
+        category="http_error",
+        cause=f"The provider returned an unexpected HTTP {code} error.",
+        suggestion="Retry once; if it repeats, try `/model` or `/provider`.",
+    )
+
+
+def _classify_network_error(exc: Exception) -> ProviderError:
+    raw = str(exc)
+    low = raw.lower()
+    if isinstance(exc, json.JSONDecodeError):
+        return ProviderError(
+            f"Invalid JSON from provider: {exc}",
+            category="bad_response",
+            cause="The server replied with non-JSON text (often a proxy page, login wall, or wrong custom endpoint).",
+            suggestion="Check your internet/captive portal or verify the base URL in `PROVIDERS.md`.",
+        )
+    if isinstance(exc, (socket.timeout, TimeoutError)) or "timed out" in low:
+        return ProviderError(
+            f"Request timed out: {raw}",
+            category="timeout",
+            cause="The connection was too slow or the model took too long to answer.",
+            suggestion="Check your connection speed, retry, or choose a faster model with `/model`.",
+        )
+    if isinstance(exc, ssl.SSLError) or "ssl" in low or "certificate" in low:
+        return ProviderError(
+            f"SSL/TLS error: {raw}",
+            category="ssl_error",
+            cause="TLS certificate verification failed (common on strict firewalls, wrong system clock, or MITM proxies).",
+            suggestion="Check your system date/time and network firewall settings.",
+        )
+    if "connection refused" in low or "actively refused" in low:
+        return ProviderError(
+            f"Connection refused: {raw}",
+            category="connection_refused",
+            cause="No server is listening at that address (for local Ollama / LM Studio, it may not be started yet).",
+            suggestion="Start your local AI server (e.g. `ollama serve`) or switch provider with `/provider`.",
+        )
+    if (
+        isinstance(exc, socket.gaierror)
+        or any(k in low for k in (
+            "name or service not known",
+            "temporary failure in name resolution",
+            "network is unreachable",
+            "nodename nor servname",
+            "getaddrinfo failed",
+            "no route to host",
+        ))
+    ):
+        return ProviderError(
+            f"No internet / DNS error: {raw}",
+            category="no_internet",
+            cause="No internet connection, Wi-Fi dropped, or DNS couldn't resolve the provider's server.",
+            suggestion="Reconnect to Wi-Fi/Ethernet and retry — `dysfunc manual` also works 100% offline!",
+        )
+    return ProviderError(
+        f"Network/response error: {raw}",
+        category="network_error",
+        cause="Couldn't complete the request to the AI provider.",
+        suggestion="Check your internet connection and retry, or run `dysfunc manual` offline.",
+    )
+
+
+def format_error_diagnosis(exc: ProviderError) -> tuple[str, str, str]:
+    """Return crisp (title, cause, suggestion) tuple for terminal error cards."""
+    titles = {
+        "no_internet": "NO INTERNET / DNS FAILURE",
+        "connection_refused": "CONNECTION REFUSED",
+        "timeout": "REQUEST TIMED OUT",
+        "ssl_error": "SSL / TLS CERTIFICATE ERROR",
+        "invalid_api_key": "INVALID API KEY (HTTP 401)",
+        "quota_exhausted": "QUOTA / CREDITS DEPLETED",
+        "rate_limited": "RATE LIMIT HIT (HTTP 429)",
+        "forbidden": "ACCESS DENIED (HTTP 403)",
+        "not_found": "MODEL / ENDPOINT NOT FOUND (HTTP 404)",
+        "context_too_large": "CONTEXT TOO LARGE (HTTP 413)",
+        "bad_request": "BAD REQUEST (HTTP 400/422)",
+        "server_outage": "PROVIDER OUTAGE / OVERLOADED",
+        "bad_response": "UNEXPECTED RESPONSE FORMAT",
+    }
+    label = titles.get(exc.category, f"API ERROR ({exc.status_code})" if exc.status_code else "API ERROR")
+    return label, exc.cause, exc.suggestion
 
 
 HttpPostFn = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
@@ -65,8 +238,9 @@ def default_http_post(url: str, headers: dict[str, str], payload: dict[str, Any]
         except OSError:
             pass
         raise _classify_http_error(exc.code, err_body, str(exc.reason)) from exc
-    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
-        raise ProviderError(f"Network/response error: {exc}") from exc
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, ssl.SSLError, TimeoutError) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, Exception) else exc
+        raise _classify_network_error(reason) from exc
 
 
 def default_http_get(url: str, headers: dict[str, str], timeout: float = 10.0) -> dict[str, Any]:
@@ -81,8 +255,9 @@ def default_http_get(url: str, headers: dict[str, str], timeout: float = 10.0) -
         except OSError:
             pass
         raise _classify_http_error(exc.code, err_body, str(exc.reason)) from exc
-    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
-        raise ProviderError(f"Network/response error: {exc}") from exc
+    except (urllib.error.URLError, OSError, json.JSONDecodeError, ssl.SSLError, TimeoutError) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, Exception) else exc
+        raise _classify_network_error(reason) from exc
 
 
 def _fmt_ctx(ctx: Any) -> str:
@@ -97,6 +272,55 @@ def _fmt_ctx(ctx: Any) -> str:
     return f"{n} ctx" if n > 0 else ""
 
 
+def _parse_created_ts(value: Any) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        s = value.strip().replace("Z", "+00:00")
+        try:
+            return datetime.fromisoformat(s).timestamp()
+        except ValueError:
+            pass
+    return 0.0
+
+
+_DATE_YYYYMMDD_RE = re.compile(r"(?<!\d)(202[3-9])[-_]?([01]\d)[-_]?([0-3]\d)(?!\d)")
+_DATE_MMYYYY_RE = re.compile(r"(?<!\d)([01]\d)[-_](202[3-9])(?!\d)")
+_DATE_YYYYMM_RE = re.compile(r"(?<!\d)(202[3-9])[-_]([01]\d)(?!\d)")
+_VERSION_NUM_RE = re.compile(r"(?:^|[-_/v])(\d+(?:\.\d+)?)(?=$|[-_/a-z])")
+
+
+def _model_recency_key(model_id: str, created_ts: float = 0.0) -> tuple[float, int, float, str]:
+    """
+    Sort newer / higher-version models to the TOP consistently across every provider.
+    Uses real API `created` timestamp first, then embedded date stamps, then version numbers.
+    """
+    mid = model_id.lower()
+    date_score = 0
+    m = _DATE_YYYYMMDD_RE.search(mid)
+    if m:
+        date_score = int(m.group(1)) * 10000 + int(m.group(2)) * 100 + int(m.group(3))
+    else:
+        m2 = _DATE_MMYYYY_RE.search(mid)
+        if m2:
+            date_score = int(m2.group(2)) * 10000 + int(m2.group(1)) * 100
+        else:
+            m3 = _DATE_YYYYMM_RE.search(mid)
+            if m3:
+                date_score = int(m3.group(1)) * 10000 + int(m3.group(2)) * 100
+
+    ver_score = 0.0
+    for vm in _VERSION_NUM_RE.finditer(mid):
+        try:
+            v = float(vm.group(1))
+            if v < 100:  # ignore huge numbers like 70b/405b/20250514
+                ver_score = max(ver_score, v)
+        except ValueError:
+            pass
+
+    return (-created_ts, -date_score, -ver_score, mid)
+
+
 def fetch_models(
     provider: str,
     api_key: str = "",
@@ -105,22 +329,23 @@ def fetch_models(
     timeout: float = 10.0,
 ) -> list[tuple[str, str]]:
     """
-    Fetch live model IDs directly from the provider's API (never hardcoded!).
-    Returns a sorted list of (model_id, detail) tuples.
+    Fetch live model IDs directly from the provider's API, sorted with NEWER models at the top!
+    Returns list of (model_id, detail) tuples.
     """
     pid = provider.lower()
-    headers = {"Accept": "application/json", "User-Agent": "DysFunc/2.4.6"}
+    headers = {"Accept": "application/json", "User-Agent": f"DysFunction/{__version__}"}
 
     if pid == "cohere":
         url = "https://api.cohere.com/v1/models?endpoint=chat"
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         data = http_get(url, headers, timeout)
-        models_out: list[tuple[str, str]] = []
+        ranked: list[tuple[tuple[float, int, float, str], str, str]] = []
         for item in data.get("models") or []:
             if not isinstance(item, dict) or not item.get("name"):
                 continue
             mid = str(item["name"])
+            ts = _parse_created_ts(item.get("created_at") or item.get("created"))
             parts = []
             ctx_lbl = _fmt_ctx(item.get("context_length"))
             if ctx_lbl:
@@ -130,16 +355,16 @@ def fetch_models(
                 parts.append("reasoning")
             if isinstance(feats, list) and "tools" in feats:
                 parts.append("tools")
-            models_out.append((mid, " · ".join(parts) or "Cohere live model"))
-        models_out.sort(key=lambda x: x[0])
-        return models_out
+            ranked.append((_model_recency_key(mid, ts), mid, " · ".join(parts) or "Cohere live model"))
+        ranked.sort(key=lambda x: x[0])
+        return [(mid, desc) for _, mid, desc in ranked]
 
     if pid == "gemini":
         url = "https://generativelanguage.googleapis.com/v1beta/models"
         if api_key:
             headers["x-goog-api-key"] = api_key
         data = http_get(url, headers, timeout)
-        models_out = []
+        ranked = []
         for item in data.get("models") or []:
             if not isinstance(item, dict):
                 continue
@@ -150,6 +375,7 @@ def fetch_models(
             mid = raw_name.split("/", 1)[1] if raw_name.startswith("models/") else raw_name
             if not mid:
                 continue
+            ts = _parse_created_ts(item.get("created") or item.get("updateTime"))
             parts = []
             disp = str(item.get("displayName", "")).strip()
             if disp and disp.lower() != mid.lower():
@@ -157,20 +383,21 @@ def fetch_models(
             ctx_lbl = _fmt_ctx(item.get("inputTokenLimit"))
             if ctx_lbl:
                 parts.append(ctx_lbl)
-            models_out.append((mid, " · ".join(parts) or "Gemini live model"))
-        models_out.sort(key=lambda x: x[0])
-        return models_out
+            ranked.append((_model_recency_key(mid, ts), mid, " · ".join(parts) or "Gemini live model"))
+        ranked.sort(key=lambda x: x[0])
+        return [(mid, desc) for _, mid, desc in ranked]
 
     if pid == "groq":
         url = (base_url.rstrip("/") if base_url else "https://api.groq.com/openai/v1") + "/models"
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         data = http_get(url, headers, timeout)
-        models_out = []
+        ranked = []
         for item in data.get("data") or []:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             mid = str(item["id"])
+            ts = _parse_created_ts(item.get("created"))
             parts = []
             owned = str(item.get("owned_by", "")).strip()
             if owned:
@@ -178,22 +405,24 @@ def fetch_models(
             ctx_lbl = _fmt_ctx(item.get("context_window"))
             if ctx_lbl:
                 parts.append(ctx_lbl)
-            models_out.append((mid, " · ".join(parts) or "Groq live model"))
-        models_out.sort(key=lambda x: x[0])
-        return models_out
+            ranked.append((_model_recency_key(mid, ts), mid, " · ".join(parts) or "Groq live model"))
+        ranked.sort(key=lambda x: x[0])
+        return [(mid, desc) for _, mid, desc in ranked]
 
     if pid == "openrouter":
         url = (base_url.rstrip("/") if base_url else "https://openrouter.ai/api/v1") + "/models"
         headers["HTTP-Referer"] = "https://github.com/SimplStudios/DysFunc"
-        headers["X-Title"] = "DysFunc"
+        headers["X-Title"] = "DysFunction"
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         data = http_get(url, headers, timeout)
-        models_out = []
+        or_ranked: list[tuple[tuple[int, float, int, float, str], str, str]] = []
         for item in data.get("data") or []:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             mid = str(item["id"])
+            ts = _parse_created_ts(item.get("created"))
+            is_free = False
             parts = []
             pricing = item.get("pricing") or {}
             if isinstance(pricing, dict):
@@ -201,6 +430,7 @@ def fetch_models(
                     p_in = float(pricing.get("prompt", "1"))
                     p_out = float(pricing.get("completion", "1"))
                     if p_in == 0.0 and p_out == 0.0:
+                        is_free = True
                         parts.append("FREE")
                 except (TypeError, ValueError):
                     pass
@@ -210,15 +440,21 @@ def fetch_models(
             name = str(item.get("name", "")).strip()
             if name and len(name) <= 44 and name.lower() != mid.lower():
                 parts.append(name)
-            models_out.append((mid, " · ".join(parts) or "OpenRouter live model"))
-        # Bubble free models to the top cleanly while keeping alphabetical order inside each group
-        models_out.sort(key=lambda x: (0 if x[1].startswith("FREE") else 1, x[0]))
-        return models_out
+            rec = _model_recency_key(mid, ts)
+            # Free models first, newest models at the top of both Free & Paid!
+            or_ranked.append(((0 if is_free else 1,) + rec, mid, " · ".join(parts) or "OpenRouter live model"))
+        or_ranked.sort(key=lambda x: x[0])
+        return [(mid, desc) for _, mid, desc in or_ranked]
 
     # Custom OpenAI-compatible provider
     norm = base_url.strip().rstrip("/")
     if not norm:
-        raise ProviderError(f"No base_url configured for custom provider '{provider}'.")
+        raise ProviderError(
+            f"No base_url configured for custom provider '{provider}'.",
+            category="not_found",
+            cause=f"Custom provider '{provider}' is missing its endpoint URL.",
+            suggestion="Set `base_url:` in `PROVIDERS.md`.",
+        )
     if norm.endswith("/chat/completions"):
         norm = norm[: -len("/chat/completions")].rstrip("/")
     url = norm if norm.endswith("/models") else f"{norm}/models"
@@ -226,16 +462,17 @@ def fetch_models(
         headers["Authorization"] = f"Bearer {api_key}"
     data = http_get(url, headers, timeout)
     raw_list = data.get("data") if isinstance(data.get("data"), list) else (data.get("models") if isinstance(data.get("models"), list) else [])
-    models_out = []
+    ranked = []
     for item in raw_list:
         if isinstance(item, str):
-            models_out.append((item, "Live model"))
+            ranked.append((_model_recency_key(item, 0.0), item, "Live model"))
             continue
         if not isinstance(item, dict):
             continue
         mid = str(item.get("id") or item.get("name") or "").strip()
         if not mid:
             continue
+        ts = _parse_created_ts(item.get("created") or item.get("modified_at") or item.get("created_at"))
         parts = []
         ctx_lbl = _fmt_ctx(item.get("context_window") or item.get("context_length"))
         if ctx_lbl:
@@ -243,12 +480,18 @@ def fetch_models(
         owned = str(item.get("owned_by", "")).strip()
         if owned:
             parts.append(owned)
-        models_out.append((mid, " · ".join(parts) or "Live model"))
-    models_out.sort(key=lambda x: x[0])
-    return models_out
+        ranked.append((_model_recency_key(mid, ts), mid, " · ".join(parts) or "Live model"))
+    ranked.sort(key=lambda x: x[0])
+    return [(mid, desc) for _, mid, desc in ranked]
 
 
-def build_cohere_tools() -> list[dict[str, Any]]:
+def _filtered_specs(exclude_names: set[str] | None = None) -> list[Any]:
+    if not exclude_names:
+        return list(TOOL_SPECS)
+    return [t for t in TOOL_SPECS if t.name not in exclude_names]
+
+
+def build_cohere_tools(exclude_names: set[str] | None = None) -> list[dict[str, Any]]:
     return [
         {
             "type": "function",
@@ -258,11 +501,11 @@ def build_cohere_tools() -> list[dict[str, Any]]:
                 "parameters": t.parameters,
             },
         }
-        for t in TOOL_SPECS
+        for t in _filtered_specs(exclude_names)
     ]
 
 
-def build_openai_tools() -> list[dict[str, Any]]:
+def build_openai_tools(exclude_names: set[str] | None = None) -> list[dict[str, Any]]:
     return [
         {
             "type": "function",
@@ -272,18 +515,19 @@ def build_openai_tools() -> list[dict[str, Any]]:
                 "parameters": t.parameters,
             },
         }
-        for t in TOOL_SPECS
+        for t in _filtered_specs(exclude_names)
     ]
 
 
-def build_gemini_tools() -> list[dict[str, Any]]:
-    decls = []
-    for t in TOOL_SPECS:
-        decls.append({
+def build_gemini_tools(exclude_names: set[str] | None = None) -> list[dict[str, Any]]:
+    decls = [
+        {
             "name": t.name,
             "description": t.description,
             "parameters": t.parameters,
-        })
+        }
+        for t in _filtered_specs(exclude_names)
+    ]
     return [{"functionDeclarations": decls}]
 
 
@@ -305,6 +549,7 @@ def call_cohere(
     messages: list[dict[str, Any]],
     http_post: HttpPostFn = default_http_post,
     thinking_enabled: bool = True,
+    exclude_tools: set[str] | None = None,
 ) -> AIResponse:
     """Call Cohere v2 Chat API with tool calling and optional thinking block support."""
     url = "https://api.cohere.com/v2/chat"
@@ -312,11 +557,12 @@ def call_cohere(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "Accept": "application/json",
+        "User-Agent": f"DysFunction/{__version__}",
     }
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "tools": build_cohere_tools(),
+        "tools": build_cohere_tools(exclude_tools),
     }
     if "reasoning" in model.lower():
         payload["thinking"] = {"type": "enabled" if thinking_enabled else "disabled"}
@@ -373,17 +619,19 @@ def call_gemini(
     contents: list[dict[str, Any]],
     http_post: HttpPostFn = default_http_post,
     thinking_enabled: bool = True,
+    exclude_tools: set[str] | None = None,
 ) -> AIResponse:
     """Call Gemini REST generateContent API with function declarations & optional thinking thoughts."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     headers = {
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
+        "User-Agent": f"DysFunction/{__version__}",
     }
     payload: dict[str, Any] = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
-        "tools": build_gemini_tools(),
+        "tools": build_gemini_tools(exclude_tools),
         "generationConfig": {
             "thinkingConfig": {"includeThoughts": bool(thinking_enabled)},
         },
@@ -392,7 +640,12 @@ def call_gemini(
     data = http_post(url, headers, payload, 90.0)
     candidates = data.get("candidates") or []
     if not candidates:
-        raise ProviderError("Gemini returned no candidates.")
+        raise ProviderError(
+            "Gemini returned no candidates.",
+            category="bad_response",
+            cause="Gemini returned an empty response (possibly safety-filtered or temporary hiccup).",
+            suggestion="Rephrase slightly or retry.",
+        )
     content_obj = candidates[0].get("content", {})
     parts = content_obj.get("parts") or []
 
@@ -430,17 +683,20 @@ def call_openai_compat(
     thinking_enabled: bool = True,
     extra_headers: dict[str, str] | None = None,
     auth_required: bool = True,
+    exclude_tools: set[str] | None = None,
 ) -> AIResponse:
-    """
-    Call any OpenAI-compatible Chat Completions endpoint
-    (Groq, OpenRouter, Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek, etc.).
-    """
+    """Call any OpenAI-compatible Chat Completions endpoint."""
     if auth_required and not api_key:
-        raise ProviderError("API key is required for this provider.")
+        raise ProviderError(
+            "API key is required for this provider.",
+            category="invalid_api_key",
+            cause="No API key is saved for the active provider.",
+            suggestion="Add your API key with `/keys` or `dysfunc settings`.",
+        )
     headers: dict[str, str] = {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "User-Agent": "DysFunc/2.4.6",
+        "User-Agent": f"DysFunction/{__version__}",
     }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -450,14 +706,19 @@ def call_openai_compat(
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "tools": build_openai_tools(),
+        "tools": build_openai_tools(exclude_tools),
         "tool_choice": "auto",
     }
 
     data = http_post(chat_url, headers, payload, 90.0)
     choices = data.get("choices") or []
     if not choices:
-        raise ProviderError("Provider returned no choices.")
+        raise ProviderError(
+            "Provider returned no choices.",
+            category="bad_response",
+            cause="The API responded with an empty choices list.",
+            suggestion="Retry or pick another model with `/model`.",
+        )
     message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
 
     thinking_parts: list[str] = []
@@ -492,10 +753,7 @@ def call_openai_compat(
         clean_tcs.append({
             "id": cid,
             "type": "function",
-            "function": {
-                "name": name,
-                "arguments": json.dumps(args),
-            },
+            "function": {"name": name, "arguments": json.dumps(args)},
         })
 
     assistant_turn: dict[str, Any] = {"role": "assistant"}
@@ -521,6 +779,7 @@ def call_groq(
     messages: list[dict[str, Any]],
     http_post: HttpPostFn = default_http_post,
     thinking_enabled: bool = True,
+    exclude_tools: set[str] | None = None,
 ) -> AIResponse:
     return call_openai_compat(
         chat_url="https://api.groq.com/openai/v1/chat/completions",
@@ -530,6 +789,7 @@ def call_groq(
         http_post=http_post,
         thinking_enabled=thinking_enabled,
         auth_required=True,
+        exclude_tools=exclude_tools,
     )
 
 
@@ -539,6 +799,7 @@ def call_openrouter(
     messages: list[dict[str, Any]],
     http_post: HttpPostFn = default_http_post,
     thinking_enabled: bool = True,
+    exclude_tools: set[str] | None = None,
 ) -> AIResponse:
     return call_openai_compat(
         chat_url="https://openrouter.ai/api/v1/chat/completions",
@@ -549,9 +810,10 @@ def call_openrouter(
         thinking_enabled=thinking_enabled,
         extra_headers={
             "HTTP-Referer": "https://github.com/SimplStudios/DysFunc",
-            "X-Title": "DysFunc",
+            "X-Title": "DysFunction",
         },
         auth_required=True,
+        exclude_tools=exclude_tools,
     )
 
 
@@ -563,6 +825,7 @@ def call_custom(
     http_post: HttpPostFn = default_http_post,
     thinking_enabled: bool = True,
     auth_required: bool = True,
+    exclude_tools: set[str] | None = None,
 ) -> AIResponse:
     norm = base_url.strip().rstrip("/")
     if not norm:
@@ -576,4 +839,5 @@ def call_custom(
         http_post=http_post,
         thinking_enabled=thinking_enabled,
         auth_required=auth_required,
+        exclude_tools=exclude_tools,
     )

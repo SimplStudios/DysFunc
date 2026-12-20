@@ -1,8 +1,9 @@
-"""Lightweight zero-dependency ANSI Markdown renderer for DysFunc terminal output."""
+"""Lightweight zero-dependency ANSI Markdown renderer with emoji-accurate display width wrapping."""
 
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .ascii_art import Style
 
@@ -18,9 +19,35 @@ _CODE_SPAN_SPLIT_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`)")
 _ESCAPED_HINT_RE = re.compile(r'\\n\\n|\\n[-*#]\s|\\n\d+[.)]\s|\\"|\\r\\n')
 
 
+def _char_display_width(ch: str) -> int:
+    """Estimate terminal column width of a single Unicode code point."""
+    cp = ord(ch)
+    if cp == 0x200D or (0xFE00 <= cp <= 0xFE0F) or (0x1F3FB <= cp <= 0x1F3FF):
+        return 0
+    if unicodedata.combining(ch):
+        return 0
+    ea = unicodedata.east_asian_width(ch)
+    if ea in ("W", "F"):
+        return 2
+    # Common emoji / pictograph ranges render as 2 cells in modern terminals
+    if (
+        0x1F000 <= cp <= 0x1FAFF
+        or 0x2600 <= cp <= 0x27BF
+        or 0x2300 <= cp <= 0x23FF
+    ):
+        return 2
+    return 1
+
+
+def display_width(text: str) -> int:
+    """Return accurate printable terminal column width ignoring ANSI codes and accounting for wide chars/emojis."""
+    plain = _ANSI_RE.sub("", text)
+    return sum(_char_display_width(ch) for ch in plain)
+
+
 def visible_len(text: str) -> int:
-    """Return printable character length ignoring ANSI SGR escape sequences."""
-    return len(_ANSI_RE.sub("", text))
+    """Return printable terminal column width ignoring ANSI SGR escape sequences."""
+    return display_width(text)
 
 
 def _unescape_segment(seg: str) -> str:
@@ -40,7 +67,6 @@ def _unescape_prose(text: str) -> str:
         return normalized
 
     parts = _CODE_SPAN_SPLIT_RE.split(normalized)
-    # Inspect only non-code prose segments when deciding whether the response is double-escaped
     prose_only = "".join(p for i, p in enumerate(parts) if i % 2 == 0)
     real_newlines = prose_only.count("\n")
     lit_newlines = prose_only.count("\\n")
@@ -53,10 +79,7 @@ def _unescape_prose(text: str) -> str:
 
     rebuilt: list[str] = []
     for i, part in enumerate(parts):
-        if i % 2 == 0:
-            rebuilt.append(_unescape_segment(part))
-        else:
-            rebuilt.append(part)
+        rebuilt.append(_unescape_segment(part) if i % 2 == 0 else part)
     return "".join(rebuilt)
 
 
@@ -64,7 +87,6 @@ def _format_inline(line: str, style: Style) -> str:
     if not style.enabled:
         return line
 
-    # Protect inline code spans first so ** inside `code` stays literal
     code_tokens: list[str] = []
 
     def _stash_code(match: re.Match[str]) -> str:
@@ -75,13 +97,10 @@ def _format_inline(line: str, style: Style) -> str:
         return f"\x00CODE{idx}\x00"
 
     out = _INLINE_CODE_RE.sub(_stash_code, line)
-
-    # Bold (**text** or __text__) -> real terminal bold (SGR 1 / 22)
     out = _BOLD_RE.sub(
         lambda m: f"\033[1m{m.group(1) if m.group(1) is not None else m.group(2)}\033[22m",
         out,
     )
-    # Italic (*text*) -> real terminal italic (SGR 3 / 23)
     out = _ITALIC_RE.sub(lambda m: f"\033[3m{m.group(1)}\033[23m", out)
 
     for idx, token in enumerate(code_tokens):
@@ -113,7 +132,7 @@ def _apply_sgr_state(active: list[str], code: str) -> list[str]:
 
 
 def _tokenize_ansi_words(text: str) -> list[str]:
-    """Split line into whitespace & non-whitespace chunks while keeping ANSI codes attached."""
+    """Split line into whitespace & non-whitespace tokens while keeping ANSI codes attached."""
     tokens: list[str] = []
     cur = ""
     in_space: bool | None = None
@@ -141,7 +160,7 @@ def _tokenize_ansi_words(text: str) -> list[str]:
 
 
 def _hard_wrap_token(token: str, width: int, active: list[str]) -> tuple[list[str], list[str]]:
-    """Split a single overlong ANSI-styled word (e.g. a long path) to fit within `width`."""
+    """Split only a genuinely overlong single token (e.g. long URL/path) to fit within `width`."""
     chunks: list[str] = []
     cur = ""
     cur_len = 0
@@ -156,7 +175,9 @@ def _hard_wrap_token(token: str, width: int, active: list[str]) -> tuple[list[st
             state = _apply_sgr_state(state, seq)
             i = m.end()
             continue
-        if cur_len >= width and cur_len > 0:
+        ch = token[i]
+        cw = _char_display_width(ch)
+        if cur_len + cw > width and cur_len > 0:
             if state:
                 chunks.append(cur + "\033[0m")
                 cur = f"\033[{';'.join(state)}m"
@@ -164,8 +185,8 @@ def _hard_wrap_token(token: str, width: int, active: list[str]) -> tuple[list[st
                 chunks.append(cur)
                 cur = ""
             cur_len = 0
-        cur += token[i]
-        cur_len += 1
+        cur += ch
+        cur_len += cw
         i += 1
     if cur:
         chunks.append(cur)
@@ -174,8 +195,8 @@ def _hard_wrap_token(token: str, width: int, active: list[str]) -> tuple[list[st
 
 def wrap_ansi_line(text: str, max_width: int, cont_indent: str = "") -> list[str]:
     """
-    Wrap an ANSI-styled line to `max_width` visible columns without breaking escape
-    sequences, leaking styles across lines, or overflowing chat cards.
+    Wrap an ANSI-styled line cleanly on WORD boundaries to `max_width` terminal columns
+    (accounting for wide chars/emojis so sentences NEVER chop mid-word near the window wall).
     """
     if max_width <= 8 or visible_len(text) <= max_width:
         return [text]
@@ -185,24 +206,18 @@ def wrap_ansi_line(text: str, max_width: int, cont_indent: str = "") -> list[str
     cur = ""
     cur_len = 0
     active: list[str] = []
-    limit = max_width
     cont_len = visible_len(cont_indent)
     first_line = True
 
     def _flush() -> None:
-        nonlocal cur, cur_len, limit, first_line
+        nonlocal cur, cur_len, first_line
         trimmed = cur.rstrip(" ")
         if active and trimmed:
             lines.append(trimmed + "\033[0m")
         else:
             lines.append(trimmed)
-        prefix = cont_indent
-        if active:
-            cur = prefix + f"\033[{';'.join(active)}m"
-        else:
-            cur = prefix
+        cur = cont_indent + (f"\033[{';'.join(active)}m" if active else "")
         cur_len = cont_len
-        limit = max(8, max_width)
         first_line = False
 
     for tok in tokens:
@@ -210,13 +225,12 @@ def wrap_ansi_line(text: str, max_width: int, cont_indent: str = "") -> list[str
         is_space = _ANSI_RE.sub("", tok).strip() == "" and t_vis > 0
 
         if is_space:
-            # Drop leading spaces on wrapped continuation lines
             if not first_line and cur_len == cont_len:
                 for m in _ANSI_RE.finditer(tok):
                     active = _apply_sgr_state(active, m.group(0))
                     cur += m.group(0)
                 continue
-            if cur_len + t_vis <= limit:
+            if cur_len + t_vis <= max_width:
                 cur += tok
                 cur_len += t_vis
                 for m in _ANSI_RE.finditer(tok):
@@ -227,19 +241,18 @@ def wrap_ansi_line(text: str, max_width: int, cont_indent: str = "") -> list[str
                 _flush()
             continue
 
-        if cur_len + t_vis <= limit:
+        if cur_len + t_vis <= max_width:
             cur += tok
             cur_len += t_vis
             for m in _ANSI_RE.finditer(tok):
                 active = _apply_sgr_state(active, m.group(0))
             continue
 
-        # Move non-space word onto a fresh line if current line already has content
         has_content = cur_len > (0 if first_line else cont_len)
         if has_content:
             _flush()
 
-        avail = max(8, limit - cur_len)
+        avail = max(8, max_width - cur_len)
         if t_vis <= avail:
             cur += tok
             cur_len += t_vis
@@ -252,8 +265,7 @@ def wrap_ansi_line(text: str, max_width: int, cont_indent: str = "") -> list[str
                 cur_len = visible_len(cur)
                 if idx < len(pieces) - 1:
                     lines.append(cur)
-                    prefix = cont_indent
-                    cur = prefix
+                    cur = cont_indent
                     cur_len = cont_len
                     first_line = False
             active = new_state
@@ -289,7 +301,7 @@ def render_markdown(
     """
     Convert assistant Markdown into crisp ANSI-styled terminal lines:
     repairs double-escaped prose, supports **bold**, *italic*, `inline code`,
-    fenced code blocks, # headings, bullet/numbered lists, and ANSI-safe wrapping.
+    fenced code blocks, # headings, bullet/numbered lists, and emoji-safe word wrapping.
     """
     cleaned = _unescape_prose(text)
     rendered: list[str] = []
@@ -320,7 +332,6 @@ def render_markdown(
         if hm:
             heading = _format_inline(hm.group(2), style)
             if style.enabled:
-                # Keep bold unbroken across the entire heading even if inline ** was present
                 heading_clean = heading.replace("\033[22m", "")
                 styled_heading = style.bright_cyan(heading_clean)
             else:

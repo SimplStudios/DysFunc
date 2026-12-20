@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .custom_providers import CustomProvider, load_custom_providers
-from .platform_check import get_real_user_info
+from .platform_check import get_real_user_info, is_macos, is_windows
 
 
 BUILTIN_PROVIDERS: dict[str, dict[str, Any]] = {
@@ -80,13 +80,21 @@ THINKING_MODES: list[tuple[str, str]] = [
 
 
 def get_config_dir() -> Path:
-    """Resolve user-owned config dir even when invoked via sudo."""
+    """Resolve user-owned config dir cleanly across Linux, macOS, and Windows."""
     override = os.environ.get("DYSFUNC_CONFIG_DIR")
     if override:
         return Path(override)
     _user, home, _uid = get_real_user_info()
+    if is_windows():
+        appdata = os.environ.get("APPDATA", "").strip()
+        return (Path(appdata) if appdata else home / "AppData" / "Roaming") / "dysfunc"
+    if is_macos():
+        legacy = home / ".config" / "dysfunc"
+        if legacy.exists():
+            return legacy
+        return home / "Library" / "Application Support" / "dysfunc"
     xdg = os.environ.get("XDG_CONFIG_HOME")
-    if xdg and os.geteuid() != 0:
+    if xdg and (not hasattr(os, "geteuid") or os.geteuid() != 0):
         return Path(xdg) / "dysfunc"
     return home / ".config" / "dysfunc"
 
@@ -194,6 +202,7 @@ class DysFuncConfig:
     check_updates: bool = True
     last_update_check: float = 0.0
     latest_known_version: str = ""
+    go_aliases: dict[str, str] = field(default_factory=dict)
     permissions: AIPermissions = field(default_factory=AIPermissions)
 
     def __init__(
@@ -211,6 +220,8 @@ class DysFuncConfig:
         check_updates: bool = True,
         last_update_check: float = 0.0,
         latest_known_version: str = "",
+        tavily_api_key: str = "",
+        go_aliases: dict[str, str] | None = None,
         permissions: AIPermissions | None = None,
         *,
         cohere_api_key: str = "",
@@ -231,6 +242,12 @@ class DysFuncConfig:
         self.check_updates = check_updates
         self.last_update_check = last_update_check
         self.latest_known_version = latest_known_version
+        self.tavily_api_key = str(tavily_api_key or "").strip()
+        self.go_aliases = {
+            str(k).strip().lower(): str(v).strip()
+            for k, v in (go_aliases or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
         self.permissions = permissions if permissions is not None else AIPermissions()
         # Migrate legacy constructor kwargs seamlessly into multi-key/model maps
         if cohere_api_key:
@@ -241,6 +258,11 @@ class DysFuncConfig:
             self.set_model_for("cohere", cohere_model)
         if gemini_model and "gemini" not in self.models:
             self.set_model_for("gemini", gemini_model)
+
+    def active_tavily_key(self) -> str:
+        if self.tavily_api_key.strip():
+            return self.tavily_api_key.strip()
+        return os.environ.get("TAVILY_API_KEY", "").strip()
 
     # ── Backward-compatible convenience properties ────────────────────────────
     @property
@@ -423,6 +445,10 @@ class DysFuncConfig:
             added = self.add_api_keys(pid, env_val)
             if added > 0:
                 changed = True
+        tav_env = os.environ.get("TAVILY_API_KEY", "").strip()
+        if tav_env and not self.tavily_api_key:
+            self.tavily_api_key = tav_env
+            changed = True
         if changed:
             save_config(self)
         return changed
@@ -527,6 +553,8 @@ class DysFuncConfig:
             check_updates=bool(raw.get("check_updates", True)),
             last_update_check=last_check,
             latest_known_version=str(raw.get("latest_known_version", "")),
+            tavily_api_key=str(raw.get("tavily_api_key", "")),
+            go_aliases=raw.get("go_aliases") if isinstance(raw.get("go_aliases"), dict) else {},
             permissions=perms,
         )
 

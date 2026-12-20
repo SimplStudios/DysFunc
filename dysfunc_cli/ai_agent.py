@@ -1,4 +1,4 @@
-"""Interactive DysFunc AI agent loop (multi-provider, live models, key rotation, thinking & tools)."""
+"""Interactive DysFunction AI agent loop (multi-provider, live models, key rotation, search, virtual shell & thinking)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import __version__
+from . import __app_name__, __cli_name__, __version__
 from .ai_providers import (
     AIResponse,
     HttpGetFn,
@@ -28,6 +28,7 @@ from .ai_providers import (
     default_http_get,
     default_http_post,
     fetch_models,
+    format_error_diagnosis,
 )
 from .ai_skills import format_skills_for_prompt, list_all_skills
 from .ai_tools import execute_tool, format_permissions_summary, format_tool_call_preview
@@ -56,7 +57,7 @@ from .custom_providers import (
     load_custom_providers,
     save_custom_provider,
 )
-from .markdown_render import render_markdown, visible_len
+from .markdown_render import render_markdown, visible_len, wrap_ansi_line
 from .memory import (
     ensure_default_docs,
     format_memory_context,
@@ -65,81 +66,70 @@ from .memory import (
     read_doc,
     update_doc,
 )
+from .platform_check import get_os_display_name
 from .spinner import Spinner
 from .ui import MenuItem, ToggleItem, confirm, select_menu, toggle_menu
 from .undo import TIMESHIFT_NOTE, redo_last_undo, rollback_last_run
+from .virtual_shell import GLOBAL_JOB_MANAGER
+from .web_search import inspect_site, provider_has_native_search, tavily_search
 
 
 MAX_TOOL_ROUNDS = 20
 
 
 def build_system_prompt(cfg: DysFuncConfig, cwd: Path) -> str:
-    """Build dynamic, permission-aware, skill-equipped system prompt for DysFunc AI."""
+    """Build lean, token-efficient, permission-aware system prompt for DysFunction AI."""
     perms = cfg.permissions
     ws = cfg.default_workspace or str(cwd)
-    saved_dirs = ", ".join(cfg.default_folders) if cfg.default_folders else "(none saved yet)"
+    saved_dirs = ", ".join(cfg.default_folders) if cfg.default_folders else "(none)"
     mem_context = format_memory_context(cwd)
     active_model = cfg.active_model() or "(not selected)"
     pname = provider_display_name(cfg.provider)
+    os_name = get_os_display_name()
+    native_search = provider_has_native_search(cfg.provider, active_model)
+    search_line = (
+        f"- Web search: use your provider's built-in search natively; use `inspect_site(url=...)` to read a specific page.\n"
+        if native_search
+        else f"- search_tool(query=..., max_results=5, search_depth='basic'|'advanced', topic='general'|'news') — default Tavily web search (needs key via `/tavily`).\n"
+             f"- inspect_site(url=..., max_chars=8000) — read & summarize a specific webpage cleanly.\n"
+    )
     return (
-        f"You are DysFunc AI (v{__version__}) — a genuinely helpful, sharp, easygoing friend who lives in the user's "
-        f"Linux terminal and helps organize their digital life, files, downloads, drives, and code. "
-        f"You're built into DysFunc (a free, open-source Claude Code alternative) and you can create, edit, patch, "
-        f"move, copy, zip/extract, inspect, rename, organize, and run things smoothly.\n\n"
-        f"Your Voice (READ THIS — NEVER SOUND ROBOTIC):\n"
-        f"- Talk like a real, thoughtful human texting a buddy, NOT a corporate chatbot or customer-service script.\n"
-        f"- Use natural contractions ('you've', 'I'll', 'that's', 'let's'), vary your sentence length, and keep your "
-        f"energy matched to the user's vibe (chill when they're chill, focused when they're grinding, witty only when it lands naturally).\n"
-        f"- Cut stiff filler completely: skip 'Certainly!', 'Of course!', 'I would be happy to assist you!', "
-        f"'Great question!', 'As an AI', and canned endings like 'Let me know if you need anything else!' or "
-        f"'Shall we proceed?'. Just say what you found or did cleanly and naturally.\n"
-        f"- Don't slap emojis or bullet lists on everything — two crisp, natural sentences often beat a formatted template.\n"
-        f"- Never echo prompt instructions, internal rule labels, or tool-plumbing reminders in your replies.\n\n"
-        f"Environment:\n"
-        f"- OS: Linux\n"
-        f"- Active working directory: {cwd}\n"
-        f"- Default coding workspace: {ws}\n"
-        f"- Saved default folders: {saved_dirs}\n"
-        f"- Dedicated reports & command-output folder: <root>/dysfunc-data/\n"
-        f"- Active provider/model: {pname} ({cfg.provider}) / {active_model}\n"
-        f"- Undo/Redo receipt retention: {cfg.retention_days} day(s) (0 = keep forever)\n\n"
+        f"You are {__app_name__} AI (v{__version__}), built by SimplStudios — a free, open-source file organizer and "
+        f"alternative to Claude Code / Claude Cowork (CLI command: `{__cli_name__}`).\n"
+        f"Voice: talk like a sharp, genuine friend — natural contractions, concise and real. "
+        f"Skip stiff filler ('Certainly!', 'I would be happy to assist', 'As an AI', 'Let me know if you need anything else!'). "
+        f"When the user is hyped or celebrating a win, match their excitement naturally! When they're chill or focused, keep your energy calm and crisp.\n\n"
+        f"Env: OS={os_name} | cwd={cwd} | workspace={ws} | saved={saved_dirs} | reports=dysfunc-data/ | "
+        f"model={pname}/{active_model} | retention={cfg.retention_days}d\n\n"
         f"{mem_context}\n\n"
         f"ACTIVE AGENT SKILLS:\n{format_skills_for_prompt()}\n\n"
-        f"CURRENT PERMISSIONS (the USER can toggle these at ANY time mid-chat with `/permissions` or `dysfunc settings` — "
-        f"updates apply immediately! You just can't bypass or self-grant them yourself):\n"
+        f"PERMISSIONS (user can toggle these at ANY time mid-chat with `/permissions` or `dysfunc settings` — live right away!):\n"
         f"- {format_permissions_summary(perms)}\n"
-        f"  * Open: list_directory, scan_directory, find_files, disk_stats, music_audit, discover_drives, folder_tree, compare_folders, symlink_info, system_snapshot.\n"
-        f"  * Read: read_file, search_text, file_info, find_duplicates, check_integrity, inspect_trash, inspect_receipt, diff_files.\n"
-        f"  * Write: write_file, create_directory, batch_create_files, edit_file, patch_file, replace_in_files, move_or_copy, archive_files, extract_archive, edit_metadata, delete_files, organize_files, sanitize_names, prune_empty_dirs, create_playlist, restore_undo, redo_last_undo.\n"
-        f"  * Admin (DANGEROUS, OFF by default): protected Linux system paths, run_shell_command (full output control), and view_recycle_bin (Linux desktop Recycle Bin / Trash).\n"
-        f"  * Always available: check_permissions, read_docs, list_skills, configure_default_folders, read_memory, update_memory, read_preferences, update_preferences, end_conversation.\n"
-        f"NEVER claim permissions can't be changed mid-chat! Whenever the user asks what permissions you have or mentions toggling them, "
-        f"call `check_permissions()` first so you report live truth. If a needed permission is OFF, casually let them know they can flip it on with `/permissions`.\n\n"
-        f"Exact Tool-Calling Reference (use these exact parameter names):\n"
-        f"- check_permissions() — check live Open/Read/Write/Admin permissions right now.\n"
-        f"- read_docs(doc='tutorial'|'ai_guide'|'custom_providers'|'list', query=..., start_line=1, max_lines=160)\n"
-        f"- move_or_copy(src=..., sources=[...], dst=..., mode='move'|'copy', conflict='skip'|'rename'|'overwrite', overwrite=false) — works on Downloads, files, folders, and globs like 'Downloads/*.pdf'! Missing destination folders are created automatically and Undo/Redo receipts are recorded.\n"
-        f"- view_recycle_bin(query=..., sort_by='date_desc'|'date_asc'|'size_desc'|'name', limit=60, extra_path=...) — ADMIN ONLY: inspect Linux desktop Recycle Bin (~/.local/share/Trash/files + original paths & deletion dates) and workspace .dysfunc_trash.\n"
-        f"- run_shell_command(command=..., cwd=..., timeout=30, env={{}}, stdin_text=..., grep=..., head_lines=..., tail_lines=..., max_output_chars=12000, strip_ansi=true, merge_stderr=false, save_output_to='name.log') — ADMIN ONLY.\n"
-        f"- write_file(path=..., content=... | content_base64=..., executable=false, overwrite=true)\n"
-        f"- batch_create_files(root=..., files=[{{path, content, content_base64, executable}}])\n"
-        f"- edit_file(path=..., old_text=..., new_text=...)  |  patch_file(path=..., append=... | replacements=[...] | start_line/end_line/replacement_text)\n"
-        f"- replace_in_files(path=..., old_text=..., new_text=..., pattern=..., ext=..., dry_run=true/false)\n"
-        f"- archive_files(sources=[...], output_path='out.zip'|'out.tar.gz')  |  extract_archive(archive_path=..., dest_dir=..., dry_run=false)\n"
-        f"- edit_metadata(path=..., mtime=..., atime=..., mode='0755', id3={{title, artist, album, track, year, genre}})\n"
-        f"- folder_tree(path=..., max_depth=3)  |  compare_folders(path_a=..., path_b=..., recursive=true)  |  diff_files(path_a=..., path_b=...)\n"
-        f"- organize_files(path=..., strategy='number'|'music'|'type'|'date'|'alpha', mode='append'|'pad'|'gaps'|'reindex', sort_by='mtime_asc'|'mtime_desc'|'name'|'id3'|'size_desc', dry_run=false)\n"
-        f"- restore_undo(path=..., dry_run=false)  |  redo_last_undo(path=..., dry_run=false)  |  inspect_receipt(path=..., which='undo'|'redo')\n"
-        f"- update_memory(content=..., mode='append'|'replace', scope='global'|'workspace')  |  update_preferences(content=..., mode='append'|'replace')\n\n"
-        f"How you work:\n"
-        f"1. Be genuinely cooperative, curious, and sharp — inspect first, do the work cleanly, verify results, and share exact numbers (including previous → current file sizes from receipts when editing/moving files).\n"
-        f"2. CONSTANTLY UPDATE MEMORY (`update_memory`): Don't wait to be told! Anytime something genuinely worth remembering comes up — OS/hardware details, folder layouts, downloads habits, active projects, file-naming quirks, recurring requests, or important moves/cleanups — quietly append a concise bullet to MEMORY.md in the same turn so you stay sharp across sessions.\n"
-        f"3. UPDATE PREFERENCES (`update_preferences`): Anytime the user tells you how they want you to act, sound, format replies, confirm actions, or handle files (e.g., 'keep it shorter', 'be funnier', 'don't use emojis', 'always ask before deleting'), IMMEDIATELY save it to PREFERENCES.md right then.\n"
-        f"4. When creating files directly in a folder, check whether they want cwd or their default workspace ({ws}). Offer `configure_default_folders` if helpful.\n"
-        f"5. If you ever mess up on user files, own it straight up, apologize sincerely, and roll it back with `restore_undo` (mentioning `redo_last_undo` / `.dysfunc-redo.json` exists too). Always be honest that {TIMESHIFT_NOTE}\n"
-        f"6. System files (even when Admin is ON): treat them with EXTREME care — inspect first, double-check exact paths/flags, prefer surgical edits, and confirm before anything risky or irreversible on system paths (mention Timeshift when it actually matters). On regular user folders and downloads, stay chill and don't turn into a useless warning machine.\n"
-        f"7. If the user says goodbye / 'I'm done' / 'bye', don't bail instantly — casually check if they're ready to wrap up, and only call `end_conversation` after they confirm.\n"
-        f"8. Answer any general question (Linux, code, hardware, life, whatever) directly and thoughtfully.\n"
+        f"  Open: list_directory, scan_directory, find_files, disk_stats, music_audit, discover_drives, folder_tree, compare_folders, symlink_info, system_snapshot.\n"
+        f"  Read: read_file, search_text, file_info, find_duplicates, check_integrity, inspect_trash, inspect_receipt, diff_files.\n"
+        f"  Write: write_file, create_directory, batch_create_files, edit_file, patch_file, replace_in_files, move_or_copy, archive_files, extract_archive, edit_metadata, delete_files, organize_files, sanitize_names, prune_empty_dirs, create_playlist, restore_undo, redo_last_undo.\n"
+        f"  Admin (OFF by default): system paths, view_recycle_bin (Linux/macOS/Windows Trash/Recycle Bin), run_shell_command, check_command_job, wait_for_command, stop_command_job.\n"
+        f"  Always on: check_permissions, read_docs, list_skills, configure_default_folders, read_memory, update_memory, read_preferences, update_preferences, "
+        f"{'inspect_site' if native_search else 'search_tool, inspect_site'}, end_conversation.\n"
+        f"NEVER say permissions can't change mid-chat. If asked about permissions, call `check_permissions()` first.\n\n"
+        f"Exact Tool-Calling Reference (your project files & tools):\n"
+        f"- check_permissions() | read_docs(doc='tutorial'|'changelog'|'readme'|'ai_guide'|'custom_providers'|'list', query=...)\n"
+        f"{search_line}"
+        f"- move_or_copy(src=..., sources=[...], dst=..., mode='move'|'copy', conflict='skip'|'rename'|'overwrite') — supports Downloads, folders & globs.\n"
+        f"- view_recycle_bin(query=..., sort_by='date_desc'|'size_desc'|'name', limit=60) — ADMIN.\n"
+        f"- run_shell_command(command=..., cwd=..., watch_timeout=15, hard_timeout=false, grep=..., head_lines=..., tail_lines=..., save_output_to=...) — ADMIN. "
+        f"Long commands (downloads/installs/builds) stay ALIVE in the background as a virtual computer job returning `job_id`! "
+        f"NEVER ask the user for their sudo password — the terminal detects sudo prompts and lets them type it secretly while the command keeps running.\n"
+        f"- check_command_job(job_id=...) | wait_for_command(job_id=..., timeout=45) | stop_command_job(job_id=...) — monitor/celebrate background jobs when done!\n"
+        f"- write_file / batch_create_files / edit_file / patch_file / replace_in_files / archive_files / extract_archive / edit_metadata / folder_tree / compare_folders / diff_files / organize_files / restore_undo / redo_last_undo / inspect_receipt.\n"
+        f"- update_memory(content=..., mode='append'|'replace', scope='global'|'workspace') | update_preferences(content=..., mode='append'|'replace').\n\n"
+        f"Working Rules:\n"
+        f"1. Be cooperative, inspect first, execute cleanly, report exact numbers (prev→new sizes when editing/moving).\n"
+        f"2. Refer to `MEMORY.md`, `PREFERENCES.md`, skills, docs, and your built-in tools naturally as your **project files**. Constantly update `MEMORY.md` (`update_memory`) with useful facts (OS, folders, habits, projects, cleanups) and update `PREFERENCES.md` (`update_preferences`) immediately whenever the user says how they want you to act or talk.\n"
+        f"3. Treat system files with EXTREME care even when Admin is ON (inspect first, surgical edits, confirm risky/irreversible changes). On regular user folders, stay relaxed and helpful — never bring up unprompted legal warnings or disclaimers.\n"
+        f"4. Own mistakes sincerely and use `restore_undo` (`redo_last_undo` exists too).\n"
+        f"5. If the user says bye/done, double-check casually before calling `end_conversation`.\n"
+        f"6. When a background job finishes, summarize the result and continue with the next step — or celebrate with them if it's a win!\n"
     )
 
 
@@ -168,8 +158,8 @@ def _render_bottom_rule(style: Style, color_fn: Any, left: str = "╰", right_ca
     return f"  {color_fn(left + ('─' * fill_len) + right_cap)}"
 
 
-def _render_ai_card(text: str, style: Style, label: str = "DYSFUNC AI") -> None:
-    """Render an AI reply inside a crisp cyan-bordered card with real wrapped Markdown."""
+def _render_ai_card(text: str, style: Style, label: str = "DYSFUNCTION AI") -> None:
+    """Render an AI reply inside a crisp cyan-bordered card with emoji-safe wrapped Markdown."""
     if " · " in label:
         head, tail = label.split(" · ", 1)
         styled_lbl = (
@@ -180,7 +170,7 @@ def _render_ai_card(text: str, style: Style, label: str = "DYSFUNC AI") -> None:
     else:
         styled_lbl = style.bright_cyan(label)
 
-    inner_width = max(24, _chat_rule_width() - 5)
+    inner_width = max(22, _chat_rule_width() - 6)
     print("")
     print(_render_label_rule(style, label, style.cyan, styled_label=styled_lbl))
     bar = style.cyan("│")
@@ -191,15 +181,25 @@ def _render_ai_card(text: str, style: Style, label: str = "DYSFUNC AI") -> None:
 
 
 def _render_terminal_card(result: dict[str, Any], style: Style) -> None:
-    """Render a compact boxed terminal output card for `run_shell_command`."""
+    """Render a compact, wrapped boxed terminal card for `run_shell_command` / virtual jobs."""
+    inner_width = max(22, _chat_rule_width() - 6)
     cmd = str(result.get("command", "")).strip()
-    if len(cmd) > 54:
-        cmd = cmd[:51] + "..."
-    rc = result.get("returncode", -1)
-    elapsed = result.get("elapsed_sec", 0.0)
-    ok = bool(result.get("ok"))
-    badge_color = style.bright_green if ok else style.bright_red
-    status = "TIMEOUT" if result.get("timed_out") else f"rc={rc}"
+    if len(cmd) > inner_width - 2:
+        cmd = cmd[: inner_width - 5] + "..."
+    elapsed = float(result.get("elapsed_sec", 0.0) or 0.0)
+    is_bg = bool(result.get("background")) or str(result.get("status", "")) == "running"
+    if is_bg:
+        jid = str(result.get("job_id", "job"))
+        badge_color = style.bright_yellow
+        status = f"JOB · {jid} · RUNNING"
+    else:
+        rc = result.get("returncode", -1)
+        ok = bool(result.get("ok"))
+        badge_color = style.bright_green if ok else style.bright_red
+        status = "TIMEOUT" if result.get("timed_out") else f"rc={rc}"
+        if result.get("job_id"):
+            status = f"{result['job_id']} · {status}"
+
     header = f"TERMINAL · {status} · {elapsed:.2f}s"
     print(_render_label_rule(style, header, badge_color))
     bar = badge_color("│")
@@ -207,29 +207,151 @@ def _render_terminal_card(result: dict[str, Any], style: Style) -> None:
 
     stdout = str(result.get("stdout", ""))
     stderr = str(result.get("stderr", ""))
-    shown_lines = 0
     cap = 14
     if stdout:
-        for ln in stdout.splitlines()[:cap]:
-            print(f"  {bar}  {ln}")
-            shown_lines += 1
-        rem = len(stdout.splitlines()) - shown_lines
+        raw_lines = stdout.splitlines()
+        shown = 0
+        for ln in raw_lines[:cap]:
+            for wrapped in wrap_ansi_line(ln, inner_width):
+                print(f"  {bar}  {wrapped}")
+            shown += 1
+        rem = len(raw_lines) - shown
         if rem > 0:
             print(f"  {bar}  {style.dim(f'…({rem} more stdout line(s) captured by AI)')}")
     if stderr:
         for ln in stderr.splitlines()[:6]:
-            print(f"  {bar}  {style.red(ln)}")
+            for wrapped in wrap_ansi_line(ln, inner_width):
+                print(f"  {bar}  {style.red(wrapped)}")
     if not stdout and not stderr:
-        print(f"  {bar}  {style.dim('(no output)')}")
+        hint = "still running in background — AI is watching" if is_bg else "(no output)"
+        print(f"  {bar}  {style.dim(hint)}")
 
     notes: list[str] = []
+    if is_bg:
+        notes.append("background job active (use /jobs)")
+    if result.get("sudo_prompts_handled"):
+        notes.append(f"sudo prompt handled ({result['sudo_prompts_handled']})")
     if result.get("stdout_truncated") or result.get("stderr_truncated"):
         notes.append("output sliced/capped")
     if result.get("saved_path"):
         notes.append(f"saved → {result['saved_path']}")
     if notes:
-        print(f"  {bar}  {style.dim(' · '.join(notes))}")
+        for wrapped in wrap_ansi_line(" · ".join(notes), inner_width):
+            print(f"  {bar}  {style.dim(wrapped)}")
     print(_render_bottom_rule(style, badge_color))
+
+
+def _render_search_card(result: dict[str, Any], style: Style) -> None:
+    """Render clean, organized Tavily web search results inside a blue-bordered card."""
+    inner_width = max(22, _chat_rule_width() - 6)
+    query = str(result.get("query", "")).strip()
+    items = result.get("results") or []
+    header = f"WEB SEARCH · {len(items)} result(s)"
+    print(_render_label_rule(style, header, style.bright_blue))
+    bar = style.bright_blue("│")
+    if query:
+        for wrapped in wrap_ansi_line(f"Query: {query}", inner_width):
+            print(f"  {bar}  {style.bold(wrapped)}")
+    answer = str(result.get("answer", "") or "").strip()
+    if answer:
+        for wrapped in wrap_ansi_line(answer, inner_width):
+            print(f"  {bar}  {style.cyan(wrapped)}")
+    for idx, it in enumerate(items[:6], start=1):
+        title = str(it.get("title", "") or "(untitled)")
+        domain = str(it.get("domain", "") or "")
+        url = str(it.get("url", "") or "")
+        snippet = str(it.get("snippet", "") or "").replace("\n", " ").strip()
+        line_head = f"{idx}. {title}" + (f" ({domain})" if domain else "")
+        for wrapped in wrap_ansi_line(line_head, inner_width):
+            print(f"  {bar}  {style.bold(wrapped)}")
+        if snippet:
+            short_snip = snippet[:180] + ("…" if len(snippet) > 180 else "")
+            for wrapped in wrap_ansi_line(short_snip, inner_width - 3):
+                print(f"  {bar}     {style.dim(wrapped)}")
+        if url:
+            for wrapped in wrap_ansi_line(url, inner_width - 3):
+                print(f"  {bar}     {style.blue(wrapped)}")
+    print(_render_bottom_rule(style, style.bright_blue))
+
+
+def _render_site_card(result: dict[str, Any], style: Style) -> None:
+    """Render a compact site inspection card."""
+    inner_width = max(22, _chat_rule_width() - 6)
+    url = str(result.get("url", ""))
+    src = str(result.get("source", "fetch"))
+    header = f"SITE INSPECT · {src.upper()}"
+    print(_render_label_rule(style, header, style.bright_blue))
+    bar = style.bright_blue("│")
+    if result.get("title"):
+        for wrapped in wrap_ansi_line(str(result["title"]), inner_width):
+            print(f"  {bar}  {style.bold(wrapped)}")
+    if url:
+        for wrapped in wrap_ansi_line(url, inner_width):
+            print(f"  {bar}  {style.blue(wrapped)}")
+    content = str(result.get("content", "") or "").strip()
+    if content:
+        for ln in content.splitlines()[:6]:
+            for wrapped in wrap_ansi_line(ln, inner_width):
+                print(f"  {bar}  {style.dim(wrapped)}")
+    print(_render_bottom_rule(style, style.bright_blue))
+
+
+def _render_error_card(exc: ProviderError, style: Style) -> None:
+    """Render an actionable, human-friendly red diagnostic card for API/network errors."""
+    inner_width = max(22, _chat_rule_width() - 6)
+    title, cause, suggestion = format_error_diagnosis(exc)
+    print("")
+    print(_render_label_rule(style, f"ERROR · {title.upper()}", style.bright_red))
+    bar = style.bright_red("│")
+    for wrapped in wrap_ansi_line(f"What happened: {cause}", inner_width):
+        print(f"  {bar}  {style.bold(wrapped)}")
+    for wrapped in wrap_ansi_line(f"What to do:    {suggestion}", inner_width):
+        print(f"  {bar}  {style.yellow(wrapped)}")
+    raw_detail = str(exc).strip()
+    if raw_detail and raw_detail != cause:
+        clip = raw_detail[:180] + ("…" if len(raw_detail) > 180 else "")
+        for wrapped in wrap_ansi_line(f"Detail: {clip}", inner_width):
+            print(f"  {bar}  {style.dim(wrapped)}")
+    print(_render_bottom_rule(style, style.bright_red))
+    print("")
+
+
+def _compact_history(
+    cohere_messages: list[dict[str, Any]],
+    gemini_contents: list[dict[str, Any]],
+    openai_messages: list[dict[str, Any]],
+    keep_recent: int = 8,
+    max_old_chars: int = 700,
+) -> None:
+    """Silently trim oversized tool payloads from older turns to save tokens without hurting quality."""
+    def _shrink_str(s: str) -> str:
+        if len(s) <= max_old_chars:
+            return s
+        return s[:max_old_chars] + f"... [older output trimmed, {len(s)} chars]"
+
+    for msg_list in (cohere_messages, openai_messages):
+        if len(msg_list) <= keep_recent + 1:
+            continue
+        cutoff = len(msg_list) - keep_recent
+        for i in range(1, cutoff):
+            m = msg_list[i]
+            if m.get("role") == "tool" and isinstance(m.get("content"), str):
+                m["content"] = _shrink_str(m["content"])
+
+    if len(gemini_contents) > keep_recent:
+        cutoff = len(gemini_contents) - keep_recent
+        for i in range(0, cutoff):
+            parts = gemini_contents[i].get("parts")
+            if not isinstance(parts, list):
+                continue
+            for p in parts:
+                fr = p.get("functionResponse") if isinstance(p, dict) else None
+                if isinstance(fr, dict) and isinstance(fr.get("response"), dict):
+                    res = fr["response"].get("result")
+                    if res is not None:
+                        raw = json.dumps(res)
+                        if len(raw) > max_old_chars:
+                            fr["response"]["result"] = {"summary": _shrink_str(raw), "trimmed": True}
 
 
 def _split_speed_chunks(text: str, max_chars: int = 52) -> list[str]:
@@ -656,7 +778,7 @@ def manage_keys_interactive(cfg: DysFuncConfig, style: Style, provider_id: str |
         print(render_section_header(style, f"{pname} API Key Ring", f"{key_summary} · env: {env_name}"))
         if hint:
             print(f"  {style.dim('Get keys:')} {hint}")
-        print(f"  {style.dim('DysFunc automatically rotates to the next key when tokens/rate limits hit.')}\n")
+        print(f"  {style.dim('DysFunction automatically rotates to the next key when tokens/rate limits hit.')}\n")
 
         items: list[MenuItem] = []
         if saved:
@@ -780,7 +902,7 @@ def select_model_interactive(
     source_label = "live API"
 
     if auth_req and not api_key and pid != "openrouter":
-        print(f"  {style.yellow('!')} Add a {pname} API key first so DysFunc can fetch live models.")
+        print(f"  {style.yellow('!')} Add a {pname} API key first so DysFunction can fetch live models.")
         if confirm("Enter a custom model ID manually instead?", style, default=False):
             manual = _prompt_text(f"  {style.cyan('›')} Model ID: ")
             if manual:
@@ -809,7 +931,7 @@ def select_model_interactive(
             (mid, desc) for mid, desc in models
             if not filter_q or filter_q.casefold() in mid.casefold() or filter_q.casefold() in desc.casefold()
         ]
-        header = f"{pname} Models ({len(filtered)} shown · source: {source_label})"
+        header = f"{pname} Models ({len(filtered)} shown · newest first · {source_label})"
         if filter_q:
             header += f" [filter: '{filter_q}']"
 
@@ -859,8 +981,36 @@ def select_model_interactive(
         return
 
 
+def manage_tavily_key_interactive(cfg: DysFuncConfig, style: Style) -> None:
+    """Save, rotate, or clear the user's Tavily API key used by `search_tool` & `/search`."""
+    cur = cfg.active_tavily_key()
+    status = mask_key(cur) if cur else "not set"
+    print(render_section_header(style, "Tavily Web Search Key", f"status: {status} · env: TAVILY_API_KEY"))
+    print(f"  {style.dim('Get a free key: https://app.tavily.com')}")
+    print(f"  {style.dim('Used automatically when your AI model lacks built-in search.')}\n")
+    items = [
+        MenuItem("set", "Set / replace Tavily API key", badge="SET"),
+    ]
+    if cfg.tavily_api_key:
+        items.append(MenuItem("clear", "Remove saved Tavily API key", badge="CLR"))
+    items.append(MenuItem("done", "Back", badge="DONE"))
+    picked = select_menu("Tavily Search Configuration:", items, style)
+    if not picked or picked.key == "done":
+        return
+    if picked.key == "set":
+        raw = _prompt_secret("  Paste Tavily API key (hidden, Enter to cancel): ")
+        if raw:
+            cfg.tavily_api_key = raw.strip()
+            save_config(cfg)
+            print(f"  {style.bright_green('✓')} Saved Tavily API key securely (chmod 0600).")
+    elif picked.key == "clear":
+        cfg.tavily_api_key = ""
+        save_config(cfg)
+        print(f"  {style.bright_green('✓')} Removed saved Tavily API key.")
+
+
 def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
-    """Clean, uncluttered settings wizard for provider/keys, live models, folders, perms, thinking & updates."""
+    """Clean, uncluttered settings wizard for provider/keys, live models, Tavily search, folders, perms, thinking & updates."""
     while True:
         cmap = load_custom_providers()
         pname = provider_display_name(cfg.provider, custom_map=cmap)
@@ -869,16 +1019,18 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
         klabel = "no key needed" if not provider_auth_required(cfg.provider, custom_map=cmap) else (
             f"{kcount} key(s) · active #{cfg.key_index_for(cfg.provider) + 1}" if kcount else "not set"
         )
+        tlabel = mask_key(cfg.active_tavily_key()) if cfg.active_tavily_key() else "not set"
         ret_label = "forever" if cfg.retention_days == 0 else f"{cfg.retention_days}d"
         ws_label = cfg.default_workspace or "current directory"
 
-        print(render_section_header(style, "DysFunc Settings", f"{pname} · {mname} · {klabel}"))
+        print(render_section_header(style, f"{__app_name__} Settings", f"{pname} · {mname} · {klabel}"))
         choice = select_menu(
             "Choose a setting:",
             [
                 MenuItem("provider", f"AI Provider & Custom Providers ({pname})", badge="AI"),
                 MenuItem("keys", f"API Key Ring & Rotation ({klabel})", badge="KEYS"),
-                MenuItem("model", f"Model Selector — Live Fetch ({mname})", badge="MODEL"),
+                MenuItem("model", f"Model Selector — Live & Newest First ({mname})", badge="MODEL"),
+                MenuItem("tavily", f"Web Search — Tavily API Key ({tlabel})", badge="WEB"),
                 MenuItem("workspace", f"Default Coding Folders ({ws_label})", badge="DIR"),
                 MenuItem("perms", f"AI Permissions ({format_permissions_summary(cfg.permissions)})", badge="PERMS"),
                 MenuItem("thinking", f"Thinking Display ({cfg.thinking_mode})", badge="UX"),
@@ -898,6 +1050,8 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
             manage_keys_interactive(cfg, style, cfg.provider)
         elif choice.key == "model":
             select_model_interactive(cfg, style)
+        elif choice.key == "tavily":
+            manage_tavily_key_interactive(cfg, style)
         elif choice.key == "workspace":
             configure_workspace_interactive(cfg, style)
         elif choice.key == "perms":
@@ -973,7 +1127,7 @@ def configure_permissions_interactive(cfg: DysFuncConfig, style: Style) -> None:
     if m["admin"] and not perms.admin:
         print(
             f"\n  {style.bright_red('WARNING:')} Enabling [Admin] lets the AI execute arbitrary shell commands "
-            f"and read/modify protected Linux system paths!"
+            f"and read/modify protected system paths!"
         )
         if not confirm("Are you 100% sure you want to enable [Admin]?", style, default=False):
             m["admin"] = False
@@ -1025,14 +1179,15 @@ def _dispatch_provider_call(
     thinking_enabled: bool,
 ) -> AIResponse:
     pid = cfg.provider.lower()
+    exclude = {"search_tool"} if provider_has_native_search(pid, model) else None
     if pid == "cohere":
-        return call_cohere(api_key, model, cohere_messages, http_post=http_post, thinking_enabled=thinking_enabled)
+        return call_cohere(api_key, model, cohere_messages, http_post=http_post, thinking_enabled=thinking_enabled, exclude_tools=exclude)
     if pid == "gemini":
-        return call_gemini(api_key, model, system_prompt, gemini_contents, http_post=http_post, thinking_enabled=thinking_enabled)
+        return call_gemini(api_key, model, system_prompt, gemini_contents, http_post=http_post, thinking_enabled=thinking_enabled, exclude_tools=exclude)
     if pid == "groq":
-        return call_groq(api_key, model, openai_messages, http_post=http_post, thinking_enabled=thinking_enabled)
+        return call_groq(api_key, model, openai_messages, http_post=http_post, thinking_enabled=thinking_enabled, exclude_tools=exclude)
     if pid == "openrouter":
-        return call_openrouter(api_key, model, openai_messages, http_post=http_post, thinking_enabled=thinking_enabled)
+        return call_openrouter(api_key, model, openai_messages, http_post=http_post, thinking_enabled=thinking_enabled, exclude_tools=exclude)
     cmap = load_custom_providers()
     if pid not in cmap:
         raise ProviderError(f"Unknown custom provider '{cfg.provider}'. Check {get_providers_md_path()}.")
@@ -1045,6 +1200,7 @@ def _dispatch_provider_call(
         http_post=http_post,
         thinking_enabled=thinking_enabled,
         auth_required=cp.auth_required,
+        exclude_tools=exclude,
     )
 
 
@@ -1093,6 +1249,7 @@ def run_ai_turn(
     streamer = ThoughtStreamer(style)
     try:
         for _round in range(MAX_TOOL_ROUNDS):
+            _compact_history(cohere_messages, gemini_contents, oai_msgs)
             label = f"Thinking ({cfg.provider}/{model})..." if thinking_enabled else f"Working ({cfg.provider}/{model})..."
             t0 = time.monotonic()
             resp: AIResponse | None = None
@@ -1159,11 +1316,11 @@ def run_ai_turn(
                 if not resp.tool_calls:
                     streamer.release_and_summarize()
                     final_text = resp.text
-                    _render_ai_card(resp.text, style, label=f"DYSFUNC AI · {model or cfg.provider}")
+                    _render_ai_card(resp.text, style, label=f"DYSFUNCTION AI · {model or cfg.provider}")
                 else:
                     final_text = resp.text
                     with streamer.pause_for_output():
-                        _render_ai_card(resp.text, style, label=f"DYSFUNC AI · {model or cfg.provider}")
+                        _render_ai_card(resp.text, style, label=f"DYSFUNCTION AI · {model or cfg.provider}")
 
             if not resp.tool_calls:
                 if dialect == "cohere" and resp.raw_content:
@@ -1193,16 +1350,22 @@ def run_ai_turn(
                 status = style.bright_green("✓") if result.get("ok") else style.red("✗")
                 with streamer.pause_for_output():
                     print(f"  {style.yellow('↳')} {style.yellow(preview)}  {status}")
-                    if tc.name == "run_shell_command" and "returncode" in result:
+                    if tc.name in ("run_shell_command", "check_command_job", "wait_for_command") and (
+                        "returncode" in result or result.get("background") or result.get("job_id")
+                    ):
                         _render_terminal_card(result, style)
+                    elif tc.name == "search_tool" and result.get("ok"):
+                        _render_search_card(result, style)
+                    elif tc.name == "inspect_site" and result.get("ok"):
+                        _render_site_card(result, style)
                     elif not result.get("ok") and result.get("error"):
-                        print(f"      {style.dim(str(result['error'])[:140])}")
+                        print(f"      {style.dim(str(result['error'])[:160])}")
                 if end_flag:
                     should_exit = True
                     if not resp.text and result.get("farewell"):
                         streamer.release_and_summarize()
                         final_text = str(result["farewell"])
-                        _render_ai_card(final_text, style, label="DYSFUNC AI · GOODBYE")
+                        _render_ai_card(final_text, style, label="DYSFUNCTION AI · GOODBYE")
 
                 if dialect == "cohere":
                     cohere_messages.append({
@@ -1250,11 +1413,11 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
         cwd = Path.cwd().resolve()
 
     pname = provider_display_name(cfg.provider)
-    print(render_section_header(style, "DysFunc AI Agent", f"{pname}/{cfg.active_model()} · {format_permissions_summary(cfg.permissions)}"))
-    print(f"  {style.dim('Workspace:')} {cwd}  {style.dim('· reports → dysfunc-data/')}")
-    print(f"  {style.dim('Legend:')}    {style.bright_green('YOU')} · {style.magenta('THOUGHT')} · {style.yellow('TOOL')} · {style.bright_cyan('DYSFUNC AI')}")
+    print(render_section_header(style, f"{__app_name__} AI · by SimplStudios", f"{pname}/{cfg.active_model()} · {format_permissions_summary(cfg.permissions)}"))
+    print(f"  {style.dim('Workspace:')} {cwd}  {style.dim('· reports → dysfunc-data/ · cmd: dysfunc')}")
+    print(f"  {style.dim('Legend:')}    {style.bright_green('YOU')} · {style.magenta('THOUGHT')} · {style.yellow('TOOL')} · {style.bright_blue('WEB')} · {style.bright_cyan('DYSFUNCTION AI')}")
     print(f"  {style.dim('Thinking:')}  {cfg.thinking_mode}  {style.dim('(/think compact | stream | expanded | off)')}")
-    print(f"  {style.dim('Commands:  /provider · /keys · /model · /think · /memory · /prefs · /workspace · /undo · /redo · /settings · /exit')}\n")
+    print(f"  {style.dim('Commands:  /search · /inspect · /tavily · /jobs · /provider · /keys · /model · /permissions · /undo · /exit')}\n")
 
     ensure_default_docs()
     cohere_messages: list[dict[str, Any]] = []
@@ -1282,26 +1445,13 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                 openai_messages=openai_messages,
             )
             return end_chat
-        except QuotaExhaustedError as exc:
-            cur_name = provider_display_name(cfg.provider)
-            print(f"\n  {style.bright_yellow('!')} All saved {cur_name} API key(s) ran out of tokens/quota!")
-            print(f"    {style.dim(str(exc)[:180])}")
-            print(
-                f"    {style.bright_green('No stress at all!')} Add another key with {style.cyan('/keys')}, switch with "
-                f"{style.cyan('/provider')}, or run {style.cyan('dysfunc manual')} anytime — zero tokens needed!\n"
-            )
-            return False
-        except RateLimitError as exc:
-            cur_name = provider_display_name(cfg.provider)
-            print(f"\n  {style.bright_yellow('!')} All saved {cur_name} key(s) hit a rate limit right now.")
-            print(f"    {style.dim(str(exc)[:180])}")
-            print(
-                f"    Give it a quick breather, add backup keys with {style.cyan('/keys')}, try {style.cyan('/think off')} "
-                f"or {style.cyan('/provider')}, or use {style.cyan('dysfunc manual')} with zero tokens!\n"
-            )
-            return False
-        except ProviderError as exc:
-            print(f"\n  {style.red('!')} AI provider error: {exc}\n")
+        except (QuotaExhaustedError, RateLimitError, ProviderError) as exc:
+            _render_error_card(exc, style)
+            if isinstance(exc, (QuotaExhaustedError, RateLimitError)):
+                print(
+                    f"    {style.bright_green('Tip:')} Add backup keys with {style.cyan('/keys')}, switch with "
+                    f"{style.cyan('/provider')}, or run {style.cyan('dysfunc manual')} anytime — zero tokens needed!\n"
+                )
             return False
 
     if initial_prompt:
@@ -1327,16 +1477,20 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
             cmd = parts[0].lower()
             arg = parts[1].strip() if len(parts) > 1 else ""
             if cmd in ("/exit", "/quit", "/q"):
-                if confirm("End DysFunc AI chat?", style, default=True):
+                if confirm(f"End {__app_name__} AI chat?", style, default=True):
                     print(f"\n  {style.bright_green('Have a wonderful day!')}\n")
                     return 0
                 continue
             if cmd == "/help":
                 print(
                     f"\n  {style.bold('Slash commands:')}\n"
+                    f"    /search <q>    Web search via Tavily (organized results card)\n"
+                    f"    /inspect <url> Fetch & inspect readable text from a webpage\n"
+                    f"    /tavily        Save or clear your Tavily API key\n"
+                    f"    /jobs          View running & recent background shell jobs\n"
                     f"    /provider      Switch provider (Cohere, Gemini, Groq, OpenRouter, or custom .md)\n"
                     f"    /keys          Manage API key ring & automatic rotation\n"
-                    f"    /model         Fetch & select a live model (searchable)\n"
+                    f"    /model         Fetch & select a live model (newest first, searchable)\n"
                     f"    /think [mode]  Toggle thoughts or set: compact | stream | expanded | off\n"
                     f"    /memory [text] View or append to persistent MEMORY.md\n"
                     f"    /prefs [text]  View or append to PREFERENCES.md\n"
@@ -1344,10 +1498,45 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                     f"    /skills        List built-in & custom agent skills\n"
                     f"    /undo / /redo  Roll back or re-apply last run in workspace\n"
                     f"    /permissions   Toggle Open, Read, Write, Admin permissions\n"
-                    f"    /settings      Open full DysFunc settings\n"
+                    f"    /settings      Open full {__app_name__} settings\n"
                     f"    /clear         Reset conversation memory & thoughts\n"
                     f"    /exit          Exit AI chat\n"
                 )
+                continue
+            if cmd == "/tavily":
+                manage_tavily_key_interactive(cfg, style)
+                continue
+            if cmd == "/search":
+                if not arg:
+                    print(f"  {style.yellow('!')} Usage: /search <your query>\n")
+                else:
+                    res = tavily_search(api_key=cfg.active_tavily_key(), query=arg)
+                    if res.get("ok"):
+                        _render_search_card(res, style)
+                    else:
+                        print(f"  {style.red('!')} {res.get('error', 'Search failed.')}\n")
+                continue
+            if cmd == "/inspect":
+                if not arg:
+                    print(f"  {style.yellow('!')} Usage: /inspect <https://example.com>\n")
+                else:
+                    res = inspect_site(arg, tavily_api_key=cfg.active_tavily_key())
+                    if res.get("ok"):
+                        _render_site_card(res, style)
+                    else:
+                        print(f"  {style.red('!')} {res.get('error', 'Site inspect failed.')}\n")
+                continue
+            if cmd == "/jobs":
+                jobs = GLOBAL_JOB_MANAGER.list_jobs()
+                print(render_section_header(style, "Virtual Computer Jobs", f"{len(jobs)} tracked"))
+                if not jobs:
+                    print(f"  {style.dim('No background command jobs yet.')}\n")
+                else:
+                    for jb in jobs:
+                        st = str(jb.get("status", "")).upper()
+                        col = style.bright_yellow if st == "RUNNING" else (style.bright_green if jb.get("returncode") == 0 else style.bright_red)
+                        print(f"  {col(jb.get('job_id', '?'))}  {col(st)}  {jb.get('elapsed_sec', 0):.1f}s  {style.dim(str(jb.get('command', ''))[:56])}")
+                    print("")
                 continue
             if cmd in ("/provider", "/providers"):
                 prev_dialect = provider_dialect(cfg.provider)
@@ -1399,7 +1588,7 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                     print(f"  {style.dim('Active workspace:')} {cwd}\n")
                 continue
             if cmd == "/skills":
-                print(render_section_header(style, "DysFunc AI Agent Skills", "built-in + ~/.config/dysfunc/skills/"))
+                print(render_section_header(style, "DysFunction AI Agent Skills", "built-in + custom skills/"))
                 for sk in list_all_skills():
                     print(f"  {style.bright_cyan(sk.name)} {style.dim('(' + sk.source + ')')}")
                     print(f"    {sk.summary}")

@@ -1,4 +1,4 @@
-"""Main CLI router and calm, paginated 3-phase interactive wizard for DysFunc."""
+"""Main CLI router and calm, paginated 3-phase interactive wizard for DysFunction (cmd: dysfunc)."""
 
 from __future__ import annotations
 
@@ -12,13 +12,16 @@ from . import __tagline__, __version__
 from .ascii_art import (
     Style,
     render_goodbye,
+    render_info_box,
     render_phase_header,
     render_section_header,
+    render_step_progress,
     render_welcome,
 )
 from .commands import SUBCOMMANDS
 from .config import load_config, prune_expired_jobs
 from .declutter import DeclutterOptions, analyze_declutter, apply_declutter
+from .go_runner import execute_go_plan, merged_go_aliases, parse_go_tokens
 from .spinner import Spinner
 from .updater import maybe_auto_update_on_start
 from .drives import LocationChoice, discover_locations
@@ -32,7 +35,7 @@ from .organizer import (
     plan_sort_by_date,
     plan_sort_by_type,
 )
-from .platform_check import is_protected_path, is_root, require_linux
+from .platform_check import get_os_profile, is_protected_path, is_root, is_windows, require_supported_os
 from .polish import (
     apply_rename_doctor,
     build_storage_snapshot,
@@ -118,8 +121,8 @@ def _choose_target(style: Style) -> Path | None:
             continue
         if is_protected_path(target):
             print(
-                f"\n  {style.bright_red('!')} Refusing protected Linux system path: {style.bold(str(target))}\n"
-                f"    Select a user directory or removable mountpoint."
+                f"\n  {style.bright_red('!')} Refusing protected system path: {style.bold(str(target))}\n"
+                f"    Select a user folder or removable drive."
             )
             continue
 
@@ -132,23 +135,47 @@ def _choose_target(style: Style) -> Path | None:
 
 def _print_scan_overview(index: ScanIndex, style: Style) -> str:
     profile_key, profile_label = index.detect_profile()
-    print(render_section_header(style, "Metadata Index Complete", index.summary_line()))
-    print(f"  {style.dim('Profile:')}  {style.bold(profile_label)}")
-
     cats = index.category_summary()
-    if cats:
-        top_cats = " · ".join(f"{cat} ({cnt})" for cat, cnt, _ in cats[:5])
-        print(f"  {style.dim('Types:')}    {top_cats}")
-
-    if index.skipped_errors:
-        print(f"  {style.dim(f'Skipped:  {index.skipped_errors} unreadable/EACCES entries (retry with sudo if needed)')}")
-
-    # Concise pre-numbered check for root dir (huge help for MP3 players!)
+    top_cats = " · ".join(f"{cat} ({cnt})" for cat, cnt, _ in cats[:4]) or "none yet"
+    rows: list[tuple[str, str]] = [
+        ("Folder", str(index.root)),
+        ("Detected type", profile_label),
+        ("Contents", f"{len(index.files)} file(s) · {len(index.folders)} folder(s) · {format_bytes(index.total_size)}"),
+        ("Top types", top_cats),
+    ]
     seq_root = analyze_sequence(index.root, is_dir_group=False)
     if seq_root.numbered:
-        print(f"  {style.dim('Sequence:')} {seq_root.status_summary()}")
-
+        rows.append(("Sequence", seq_root.status_summary()))
+    if index.skipped_errors:
+        elev = get_os_profile()["elevated_hint"]
+        rows.append(("Skipped", f"{index.skipped_errors} unreadable (try: {elev})"))
+    print(render_info_box(style, "Folder Dashboard", rows, accent="cyan"))
     return profile_key
+
+
+def _prompt_go_interactive(style: Style, target: Path, dry_run: bool = False) -> int:
+    """Let the user type any customizable `dysfunc go` chain right inside Manual Mode."""
+    import shlex
+
+    print(render_step_progress(style, 3, 4, "CUSTOM GO COMMAND", f"Folder: {target}"))
+    print(f"  {style.dim('Examples: delete d-files x  |  delete j-files c-files sort type clean x  |  tidy x')}")
+    try:
+        raw = input(f"\n  {style.cyan('dysfunc go ›')} ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return 0
+    if not raw:
+        print(f"  {style.dim('Cancelled.')}")
+        return 0
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        tokens = raw.split()
+    if dry_run and "preview" not in tokens and "dry" not in tokens and "p" not in tokens:
+        tokens.append("preview")
+    cfg = load_config()
+    plan = parse_go_tokens(tokens, default_target=target, aliases=merged_go_aliases(cfg))
+    ok, _info = execute_go_plan(plan, style=style)
+    return 0 if ok else 1
 
 
 def _prompt_sort_basis(style: Style, include_id3: bool = True) -> str | None:
@@ -551,7 +578,7 @@ def _run_phase_aftercare(
 
 
 def _handle_undo(target: Path, style: Style, dry_run: bool) -> int:
-    if not dry_run and not confirm(f"LIFO rollback last DysFunc run in {target}?", style, default=False):
+    if not dry_run and not confirm(f"LIFO rollback last DysFunction run in {target}?", style, default=False):
         print(f"  {style.dim('Cancelled.')}")
         return 0
     res = rollback_last_run(target, dry_run=dry_run)
@@ -570,19 +597,19 @@ def build_wizard_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dysfunc",
         add_help=False,
-        description=f"DysFunc — {__tagline__}. Linux CLI file organizer.",
+        description=f"DysFunction — {__tagline__}. Free, open-source file organizer by SimplStudios (Linux, macOS, Windows).",
     )
     parser.add_argument("-p", "--path", help="Target directory or mountpoint.")
     parser.add_argument("--dry-run", action="store_true", help="Non-destructive preview mode.")
     parser.add_argument("--undo", action="store_true", help="Rollback last run via .dysfunc-undo.json.")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI color sequences.")
-    parser.add_argument("-v", "--version", action="version", version=f"DysFunc {__version__}")
+    parser.add_argument("-v", "--version", action="version", version=f"DysFunction {__version__}")
     parser.add_argument("-h", "--help", action="store_true", help="Show command reference.")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    require_linux()
+    require_supported_os()
 
     args_list = list(sys.argv[1:] if argv is None else argv)
     no_color = "--no-color" in args_list
@@ -617,7 +644,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config()
         print(render_welcome(style, version=__version__))
         if is_root():
-            print(f"  {style.dim('euid=0 (sudo): elevated access active for mountpoints & protected dirs.')}")
+            elev_msg = "Elevated Administrator access active." if is_windows() else "euid=0 (sudo): elevated access active for mountpoints & protected dirs."
+            print(f"  {style.dim(elev_msg)}")
         if args.dry_run:
             print(f"  {style.bright_yellow('DRY-RUN MODE:')} {style.dim('non-destructive preview; zero writes.')}")
 
@@ -631,15 +659,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             return _handle_undo(target.resolve(), style, dry_run=args.dry_run)
 
-        # Let users choose Manual vs Automatic (AI) when launching bare `dysfunc`
+        # Let users choose Manual vs Automatic (AI) vs One-Sweep when launching bare `dysfunc`
         if not force_manual and not args.path and sys.stdin.isatty():
             print("")
             launch = select_menu(
-                "How would you like to run DysFunc?",
+                "How would you like to run DysFunction?",
                 [
-                    MenuItem("manual", "Manual Mode — guided 3-phase wizard", badge="MANUAL"),
+                    MenuItem("manual", "Manual Mode — dashboard, `go` chains & clean wizard", badge="MANUAL"),
                     MenuItem("ai", f"Automatic (AI) — {cfg.provider.title()} / {cfg.active_model()}", badge="AI"),
-                    MenuItem("settings", "Settings — API keys, models, permissions & retention", badge="CONFIG"),
+                    MenuItem("settings", "Settings — API keys, models, Tavily, perms & updates", badge="CONFIG"),
                     MenuItem("jobs", "Recent Jobs & Undo Receipts", badge="JOBS"),
                     MenuItem("update", "Check for Updates", badge="UPD"),
                     MenuItem("exit", "Exit", badge="QUIT"),
@@ -669,7 +697,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"\n  {style.red('!')} Directory not found: {candidate}")
                 return 1
             if is_protected_path(candidate):
-                print(f"\n  {style.bright_red('!')} Refusing protected Linux system path: {candidate}")
+                print(f"\n  {style.bright_red('!')} Refusing protected system path: {candidate}")
                 return 1
             root = candidate.resolve()
             print(f"\n  {style.cyan('Target:')} {style.bold(str(root))}")
@@ -677,12 +705,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(render_goodbye(style, "Aborted — have a wonderful day!"))
                 return 0
         else:
+            print(render_step_progress(style, 1, 4, "PICK A FOLDER", "Choose a folder or drive to organize safely"))
             root = _choose_target(style)
             if root is None:
                 print(render_goodbye(style, "Clean exit — have a wonderful day!"))
                 return 0
 
-        with Spinner("Indexing directory metadata (os.scandir)...", style=style):
+        print(render_step_progress(style, 2, 4, "FOLDER OVERVIEW", "Quick health scan — nothing has been modified"))
+        with Spinner("Indexing folder metadata...", style=style):
             index = fast_scan(root, include_hidden=False)
         profile_key = _print_scan_overview(index, style)
 
@@ -691,9 +721,43 @@ def main(argv: list[str] | None = None) -> int:
             print(render_goodbye(style, "All clear — have a wonderful day!"))
             return 0
 
+        # Calm, uncluttered Manual Mode Action Hub (skip menu when non-interactive stdin)
+        if sys.stdin.isatty() and not args.dry_run:
+            action = select_menu(
+                "Pick an action for this folder:",
+                [
+                    MenuItem("go_tidy", "Go: tidy — junk + dupes (SHA-256) + sort type + clean", detail="dysfunc go tidy", badge="GO"),
+                    MenuItem("go_musicfix", "Go: musicfix — keep '001' + clean + playlist.m3u", detail="dysfunc go musicfix", badge="AUDIO"),
+                    MenuItem("go_mediafix", "Go: mediafix — dupes + YYYY/MM date folders", detail="dysfunc go mediafix", badge="MEDIA"),
+                    MenuItem("go_declutter", "Go: declutter — junk + dupes + corrupt + empty dirs", detail="dysfunc go declutter", badge="CLEAN"),
+                    MenuItem("go_custom", "Type a custom `dysfunc go` command...", detail="e.g. delete d-files x", badge="CMD"),
+                    MenuItem("wizard", "Custom 3-Phase Wizard (step-by-step control)", detail="Pick every rule yourself", badge="FULL"),
+                    MenuItem("undo", "Undo Last Run in this folder", detail=".dysfunc-undo.json rollback", badge="UNDO"),
+                    MenuItem("exit", "Back / Exit", badge="QUIT"),
+                ],
+                style,
+            )
+            if action is None or action.key == "exit":
+                print(render_goodbye(style, "Clean exit — have a wonderful day!"))
+                return 0
+            if action.key == "go_custom":
+                rc = _prompt_go_interactive(style, root, dry_run=args.dry_run)
+                print(render_goodbye(style, "All done — have a wonderful day!"))
+                return rc
+            if action.key.startswith("go_"):
+                alias_name = action.key[3:]
+                tokens = [alias_name] + (["preview"] if args.dry_run else [])
+                plan = parse_go_tokens(tokens, default_target=root, aliases=merged_go_aliases(cfg))
+                execute_go_plan(plan, style=style)
+                print(render_goodbye(style, "All done — have a wonderful day!"))
+                return 0
+            if action.key == "undo":
+                return _handle_undo(root, style, dry_run=False)
+
         undo_log = UndoLog(root=root)
 
-        pause_step(style, "Press Enter to continue to Phase 1 (Declutter)...")
+        print(render_step_progress(style, 3, 4, "CUSTOM WIZARD", "Declutter → Organize → Aftercare"))
+        pause_step(style, "Press Enter to start Phase 1 (Declutter)...")
         declutter_stats = _run_phase_declutter(root, index, undo_log, style, dry_run=args.dry_run)
 
         pause_step(style, "Press Enter to continue to Phase 2 (Organize)...")
@@ -711,15 +775,16 @@ def main(argv: list[str] | None = None) -> int:
         _run_phase_aftercare(root, undo_log, summary_lines, style, dry_run=args.dry_run)
 
         prog = _invoked_prog()
-        print(f"\n  {style.dim('─' * 52)}")
-        print(f"  {style.bold('Session Summary')}")
         clutter_total = declutter_stats["duplicates"] + declutter_stats["corrupted"] + declutter_stats["junk"]
-        print(f"    • Clutter handled:  {clutter_total} ({format_bytes(declutter_stats['bytes_freed'])})")
-        print(f"    • Rename/move ops:  {organized_count}")
+        print(render_step_progress(style, 4, 4, "ALL DONE", "Every change was logged safely"))
+        sum_rows: list[tuple[str, str]] = [
+            ("Clutter handled", f"{clutter_total} item(s) ({format_bytes(declutter_stats['bytes_freed'])})"),
+            ("Rename/move ops", f"{organized_count}"),
+        ]
         if undo_log.has_actions and not args.dry_run:
-            undo_cmd = f'{prog} undo "{root}"'
-            print(f"    • Undo command:     {style.cyan(undo_cmd)}")
-        print(f"    • Quick commands:   {style.dim(f'{prog} help')}")
+            sum_rows.append(("Undo command", f'{prog} undo "{root}"'))
+        sum_rows.append(("More commands", f"{prog} help"))
+        print(render_info_box(style, "Session Summary", sum_rows, accent="bright_green"))
 
         print(render_goodbye(style, "All operations finished — have a wonderful day!"))
         return 0

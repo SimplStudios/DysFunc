@@ -10,15 +10,15 @@ from .config import get_config_dir
 
 
 DEFAULT_MEMORY_TEMPLATE = (
-    "# DysFunc AI Memory\n\n"
-    "Long-term notes DysFunc AI keeps up to date automatically: OS/hardware details, favorite folders, "
+    "# DysFunction AI Memory\n\n"
+    "Long-term notes DysFunction AI keeps up to date automatically: OS/hardware details, favorite folders, "
     "active projects, filename habits, recurring tasks, and notable changes.\n"
 )
 
 DEFAULT_PREFERENCES_TEMPLATE = (
-    "# DysFunc AI Preferences\n\n"
-    "- Voice: Talk like a sharp, laid-back friend who's great with Linux — use natural contractions, "
-    "vary sentence flow, and match the user's vibe. Never sound robotic, scripted, or like customer support.\n"
+    "# DysFunction AI Preferences\n\n"
+    "- Voice: Talk like a sharp, laid-back friend who's great with tech — use natural contractions, "
+    "match the user's excitement when they're hyped, and never sound robotic or scripted.\n"
     "- Formatting: Keep replies crisp and scannable; skip filler openers and canned sign-offs.\n"
     "- Habits: Inspect before acting, preserve zero-padded numbering like '001 - Mood fr.mp3', "
     "and treat real system files with serious care.\n"
@@ -98,17 +98,17 @@ def format_memory_context(workspace: Path | None = None) -> str:
 
     prefs_txt = read_doc(pref_p)[:3000]
     if prefs_txt:
-        sections.append(f"USER PREFERENCES ({pref_p}):\n{prefs_txt}")
+        sections.append(f"PROJECT FILE — PREFERENCES.md ({pref_p}):\n{prefs_txt}")
 
     mem_txt = read_doc(mem_p)[:4000]
     if mem_txt:
-        sections.append(f"LONG-TERM MEMORY ({mem_p}):\n{mem_txt}")
+        sections.append(f"PROJECT FILE — MEMORY.md ({mem_p}):\n{mem_txt}")
 
     if workspace is not None:
         ws_mem = get_memory_path(workspace, scope="workspace")
         if ws_mem.exists():
             ws_txt = read_doc(ws_mem)[:3000]
             if ws_txt:
-                sections.append(f"WORKSPACE MEMORY ({ws_mem}):\n{ws_txt}")
+                sections.append(f"PROJECT FILE — WORKSPACE MEMORY.md ({ws_mem}):\n{ws_txt}")
 
     return "\n\n".join(sections)

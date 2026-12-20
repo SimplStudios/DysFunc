@@ -1,7 +1,9 @@
-"""DysFunc — Organize your digital life. Lightweight Linux CLI & AI file manager."""
+"""DysFunction — Free, open-source file organizer by SimplStudios (command: dysfunc)."""
 
-__version__ = "2.4.6"
-__app_name__ = "DysFunc"
+__version__ = "3.5.8"
+__app_name__ = "DysFunction"
+__cli_name__ = "dysfunc"
+__author__ = "SimplStudios"
 __tagline__ = "Organize your digital life"
 __repo_owner__ = "SimplStudios"
 __repo_name__ = "DysFunc"

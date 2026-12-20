@@ -124,7 +124,7 @@ class DysFuncTests(unittest.TestCase):
     def test_ascii_banner_and_goodbye(self) -> None:
         style = Style(enabled=False)
         welcome = render_welcome(style)
-        self.assertIn("Welcome to DysFunc!", welcome)
+        self.assertIn("Welcome to DysFunction!", welcome)
         self.assertIn("Organize your digital life", welcome)
         bye = render_goodbye(style)
         self.assertIn("wonderful day", bye)
@@ -868,7 +868,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("2.4.6", buf_v.getvalue())
+            self.assertIn("3.5.8", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1103,11 +1103,11 @@ class DysFuncTests(unittest.TestCase):
             self.assertIn("rust-helper", names)
 
             sys_prompt = build_system_prompt(cfg, self.tmp)
-            self.assertIn("Timeshift", sys_prompt)
+            self.assertNotIn("Timeshift", sys_prompt)
             self.assertIn("apologize", sys_prompt.lower())
             self.assertIn("rust-helper", sys_prompt)
             self.assertIn("EXTREME care", sys_prompt)
-            self.assertIn("warning machine", sys_prompt.lower())
+            self.assertIn("unprompted legal warnings", sys_prompt.lower())
 
             # Auto-save API key from env to device (0600)
             import stat as _stat
@@ -1221,7 +1221,7 @@ class DysFuncTests(unittest.TestCase):
             self.assertIn("Linux Mint 22.3", sp)
             self.assertIn("Keep MP3 width 3 digits.", sp)
             self.assertIn("witty", sp)
-            self.assertIn("Claude Code alternative", sp)
+            self.assertIn("alternative to Claude Code", sp)
 
             # 3. thinking_enabled=False disables thinking on Cohere & Gemini payloads
             seen_co: list[dict] = []
@@ -1410,7 +1410,7 @@ class DysFuncTests(unittest.TestCase):
 
             r_or = call_openrouter("ok", "free/model-z", [{"role": "user", "content": "hi"}], http_post=_mock_oai_post)
             self.assertEqual(r_or.text, "Done!")
-            self.assertEqual(seen_headers[-1]["headers"].get("X-Title"), "DysFunc")
+            self.assertEqual(seen_headers[-1]["headers"].get("X-Title"), "DysFunction")
 
             r_cu = call_custom("http://localhost:11434/v1", "", "qwen2.5-coder:7b", [{"role": "user", "content": "hi"}], http_post=_mock_oai_post, auth_required=False)
             self.assertEqual(r_cu.text, "Done!")
@@ -1600,10 +1600,10 @@ class DysFuncTests(unittest.TestCase):
         # 1. Color-coded boxed AI card & terminal card render cleanly (with & without ANSI)
         b_ai = io.StringIO()
         with redirect_stdout(b_ai):
-            _render_ai_card("Hello **friend**!", Style(enabled=True), label="DYSFUNC AI · test")
+            _render_ai_card("Hello **friend**!", Style(enabled=True), label="DYSFUNCTION AI · test")
         ai_out = b_ai.getvalue()
         self.assertIn("╭─", ai_out)
-        self.assertIn("DYSFUNC AI", ai_out)
+        self.assertIn("DYSFUNCTION AI", ai_out)
         self.assertIn("\033[1mtest\033[0m", ai_out)
         self.assertIn("╰─", ai_out)
         self.assertIn("\033[1;36m", ai_out)
@@ -1635,7 +1635,7 @@ class DysFuncTests(unittest.TestCase):
 
         r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "start_line": 1, "max_lines": 20}, cfg_safe)
         self.assertTrue(r_tut["ok"])
-        self.assertIn("DysFunc Complete Technical Tutorial", r_tut["content"])
+        self.assertIn("DysFunction Complete Technical Tutorial", r_tut["content"])
 
         r_q, _ = execute_tool("read_docs", {"doc": "tutorial", "query": "run_shell_command"}, cfg_safe)
         self.assertTrue(r_q["ok"])
@@ -1701,7 +1701,7 @@ class DysFuncTests(unittest.TestCase):
         self.assertIn("TAG42", saved_p.read_text(encoding="utf-8"))
 
         # Timeout returns clean structured error
-        r_to, _ = execute_tool("run_shell_command", {"command": "sleep 3", "timeout": 1}, cfg_admin)
+        r_to, _ = execute_tool("run_shell_command", {"command": "sleep 3", "timeout": 1, "hard_timeout": True}, cfg_admin)
         self.assertFalse(r_to["ok"])
         self.assertTrue(r_to["timed_out"])
 
@@ -1750,7 +1750,7 @@ class DysFuncTests(unittest.TestCase):
             _render_ai_card(
                 long_msg,
                 Style(enabled=True),
-                label="DYSFUNC AI · command-a-reasoning-08-2025",
+                label="DYSFUNCTION AI · command-a-reasoning-08-2025",
             )
         out = buf.getvalue()
         self.assertIn("\033[1mcommand-a-reasoning-08-2025\033[0m", out)
@@ -1904,13 +1904,13 @@ class DysFuncTests(unittest.TestCase):
                     os.environ["XDG_DATA_HOME"] = old_xdg
             self.assertEqual(r_filt["count"], 1)
 
-        # 3. System prompt encourages natural human tone, proactive MEMORY/PREFERENCES, & new tools
+        # 3. System prompt encourages natural human tone, excitement matching, proactive MEMORY/PREFERENCES, & new tools
         sp = build_system_prompt(cfg_admin, ws)
-        self.assertIn("NEVER SOUND ROBOTIC", sp)
-        self.assertIn("CONSTANTLY UPDATE MEMORY", sp)
+        self.assertIn("match their excitement", sp)
+        self.assertIn("MEMORY.md", sp)
         self.assertIn("update_preferences", sp)
         self.assertIn("view_recycle_bin", sp)
-        self.assertIn("Downloads/*.pdf", sp)
+        self.assertIn("Downloads", sp)
 
         # 4. Non-blocking ThoughtStreamer returns immediately & releases without holding replies hostage
         class _FakeTTY(io.StringIO):
@@ -1931,6 +1931,451 @@ class DysFuncTests(unittest.TestCase):
             release_elapsed = time.monotonic() - t1
             self.assertLess(release_elapsed, 0.30, f"ThoughtStreamer held reply hostage: {release_elapsed:.3f}s")
         self.assertIn("▸ thought #1", fake_out.getvalue())
+
+
+    def test_v346_full_release(self) -> None:
+        import io
+        import json
+        import os
+        import pty
+        import select
+        import sys
+        import time
+        import unittest.mock
+        import urllib.error
+        from contextlib import redirect_stdout
+        from pathlib import Path
+
+        from dysfunc_cli import __app_name__, __author__, __cli_name__, __version__
+        from dysfunc_cli.ai_agent import (
+            _compact_history,
+            _render_error_card,
+            _render_search_card,
+            build_system_prompt,
+        )
+        from dysfunc_cli.ai_providers import (
+            ProviderError,
+            _classify_http_error,
+            _classify_network_error,
+            fetch_models,
+            format_error_diagnosis,
+        )
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.ascii_art import render_welcome
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+        from dysfunc_cli.markdown_render import display_width, wrap_ansi_line
+        from dysfunc_cli.platform_check import is_protected_path
+        from dysfunc_cli.virtual_shell import VirtualJobManager, detect_password_prompt
+        from dysfunc_cli.web_search import inspect_site, provider_has_native_search, tavily_search
+
+        # 1. Version, brand, CLI command name, CHANGELOG.md & install.ps1
+        self.assertEqual(__version__, "3.5.8")
+        self.assertEqual(__app_name__, "DysFunction")
+        self.assertEqual(__cli_name__, "dysfunc")
+        self.assertEqual(__author__, "SimplStudios")
+        root_pkg = Path(__file__).resolve().parent.parent
+        self.assertTrue((root_pkg / "CHANGELOG.md").exists())
+        self.assertTrue((root_pkg / "install.ps1").exists())
+
+        # 2. Cross-platform protected path guards (Linux, macOS, Windows)
+        self.assertTrue(is_protected_path("/etc/passwd"))
+        self.assertTrue(is_protected_path("/System/Library"))
+        self.assertTrue(is_protected_path(r"C:\Windows\System32"))
+        self.assertTrue(is_protected_path("C:\\"))
+        self.assertFalse(is_protected_path(str(self.tmp / "Downloads")))
+
+        # 3. Two-line double-bordered startup box
+        banner = render_welcome(Style(enabled=False))
+        self.assertIn("╔", banner)
+        self.assertIn("╚", banner)
+        self.assertIn("Welcome to DysFunction!", banner)
+        self.assertIn("by SimplStudios", banner)
+        self.assertIn("dysfunc", banner)
+
+        # 4. Emoji/Unicode display width & word-safe wrapping (never chops mid-word!)
+        self.assertEqual(display_width("a🚀b"), 4)
+        sample = "Super cool organized folder 🚀 with extra supercalifragilistic words ready"
+        wrapped = wrap_ansi_line(sample, 34)
+        self.assertTrue(all(display_width(ln) <= 34 for ln in wrapped), wrapped)
+        # Ensure normal words aren't broken awkwardly across lines
+        joined_words = " ".join(ln.strip() for ln in wrapped)
+        self.assertIn("Super cool organized folder", joined_words)
+        self.assertIn("ready", joined_words)
+
+        # 5. Tavily search_tool + native search deferral + HTML fallback inspect_site
+        self.assertTrue(provider_has_native_search("openrouter", "openai/gpt-4o:online"))
+        self.assertTrue(provider_has_native_search("openrouter", "perplexity/sonar-pro"))
+        self.assertFalse(provider_has_native_search("groq", "llama-3.3-70b-versatile"))
+        self.assertFalse(provider_has_native_search("cohere", "command-a-03-2025"))
+
+        # Missing Tavily key gives a clear error
+        missing_res = tavily_search(api_key="", query="python news")
+        self.assertFalse(missing_res["ok"])
+        self.assertIn("Tavily", missing_res["error"])
+
+        # Mocked Tavily search organizes results cleanly
+        def fake_tavily_post(url: str, headers: dict, payload: dict, timeout: float = 20.0) -> dict:
+            self.assertIn("tavily.com/search", url)
+            return {
+                "answer": "DysFunction is a free file organizer by SimplStudios.",
+                "results": [
+                    {
+                        "title": "SimplStudios DysFunc",
+                        "url": "https://github.com/SimplStudios/DysFunc",
+                        "content": "Organize your digital life across Linux, macOS, and Windows.",
+                        "score": 0.99,
+                    }
+                ],
+            }
+
+        sr = tavily_search(api_key="tvly-test", query="dysfunction simplstudios", http_post=fake_tavily_post)
+        self.assertTrue(sr["ok"])
+        self.assertEqual(sr["results"][0]["domain"], "github.com")
+        buf_s = io.StringIO()
+        with redirect_stdout(buf_s):
+            _render_search_card(sr, Style(enabled=False))
+        self.assertIn("WEB SEARCH · 1 result(s)", buf_s.getvalue())
+        self.assertIn("github.com", buf_s.getvalue())
+
+        # inspect_site pure-stdlib HTML fallback
+        def fake_get(url: str, headers: dict, timeout: float = 15.0) -> tuple[str, str]:
+            return "<html><head><title>Hello Site</title></head><body><h1>Docs</h1><p>Clean readable content.</p></body></html>", "text/html"
+
+        ir = inspect_site("https://example.com/docs", tavily_api_key="", http_get_raw=fake_get)
+        self.assertTrue(ir["ok"])
+        self.assertEqual(ir["title"], "Hello Site")
+        self.assertIn("Clean readable content.", ir["content"])
+
+        # System prompt omits search_tool when native search is present
+        cfg_or = DysFuncConfig(provider="openrouter", models={"openrouter": "perplexity/sonar-pro"})
+        sp_native = build_system_prompt(cfg_or, self.tmp)
+        self.assertIn("built-in search natively", sp_native)
+
+        # 6. Differentiated API error codes & diagnostic card
+        for code, expected_cat in [
+            (401, "invalid_api_key"),
+            (402, "quota_exhausted"),
+            (403, "forbidden"),
+            (404, "not_found"),
+            (413, "context_too_large"),
+            (429, "rate_limited"),
+            (503, "server_outage"),
+        ]:
+            err = _classify_http_error(code, '{"error":{"message":"test"}}', "err")
+            self.assertEqual(err.category, expected_cat, f"HTTP {code} got {err.category}")
+            title, cause, suggestion = format_error_diagnosis(err)
+            self.assertTrue(title and cause and suggestion)
+
+        net_err = _classify_network_error(urllib.error.URLError(OSError(-2, "Name or service not known")))
+        self.assertEqual(net_err.category, "no_internet")
+        buf_err = io.StringIO()
+        with redirect_stdout(buf_err):
+            _render_error_card(net_err, Style(enabled=False))
+        self.assertIn("ERROR ·", buf_err.getvalue())
+        self.assertIn("What happened:", buf_err.getvalue())
+        self.assertIn("What to do:", buf_err.getvalue())
+
+        # 7. Live model recency sorting (newer models at top; OpenRouter: newest free first, then newest paid)
+        def fake_models_get(url: str, headers: dict, timeout: float = 10.0) -> dict:
+            if "openrouter" in url:
+                return {
+                    "data": [
+                        {"id": "old/paid-2024", "created": 1700000000, "pricing": {"prompt": "0.001", "completion": "0.002"}},
+                        {"id": "new/paid-2026", "created": 1765000000, "pricing": {"prompt": "0.001", "completion": "0.002"}},
+                        {"id": "old/free-2024:free", "created": 1700000000, "pricing": {"prompt": "0", "completion": "0"}},
+                        {"id": "new/free-2026:free", "created": 1766000000, "pricing": {"prompt": "0", "completion": "0"}},
+                    ]
+                }
+            return {
+                "data": [
+                    {"id": "llama-3.1-8b-instant", "created": 1710000000},
+                    {"id": "llama-3.3-70b-versatile", "created": 1760000000},
+                ]
+            }
+
+        or_models = fetch_models("openrouter", http_get=fake_models_get)
+        or_ids = [m[0] for m in or_models]
+        self.assertEqual(or_ids, ["new/free-2026:free", "old/free-2024:free", "new/paid-2026", "old/paid-2024"])
+
+        groq_models = fetch_models("groq", api_key="gsk-test", http_get=fake_models_get)
+        self.assertEqual(groq_models[0][0], "llama-3.3-70b-versatile")
+
+        # 8. Silent token compaction trims old oversized tool results while keeping recent intact
+        old_big = "X" * 2000
+        recent_big = "Y" * 2000
+        oai_hist = [{"role": "system", "content": "sys"}]
+        oai_hist.append({"role": "tool", "tool_call_id": "1", "content": old_big})
+        for i in range(9):
+            oai_hist.append({"role": "user", "content": f"msg {i}"})
+        oai_hist.append({"role": "tool", "tool_call_id": "2", "content": recent_big})
+        _compact_history([], [], oai_hist, keep_recent=8, max_old_chars=200)
+        self.assertIn("[older output trimmed", oai_hist[1]["content"])
+        self.assertEqual(oai_hist[-1]["content"], recent_big)
+
+        # 9. Virtual computer background job lifecycle (no false timeout!) + stop_command_job
+        cfg_admin = DysFuncConfig(
+            default_workspace=str(self.tmp),
+            permissions=AIPermissions(open=True, read=True, write=True, admin=True),
+        )
+        r_bg, _ = execute_tool(
+            "run_shell_command",
+            {"command": f"{sys.executable} -c \"import time; print('started', flush=True); time.sleep(1.5); print('done_bg', flush=True)\"", "watch_timeout": 0.4},
+            cfg_admin,
+        )
+        self.assertTrue(r_bg["ok"], r_bg)
+        self.assertTrue(r_bg.get("background"), r_bg)
+        jid = r_bg["job_id"]
+        r_wait, _ = execute_tool("wait_for_command", {"job_id": jid, "timeout": 10}, cfg_admin)
+        self.assertTrue(r_wait["ok"], r_wait)
+        self.assertEqual(r_wait["status"], "completed")
+        self.assertIn("done_bg", r_wait["stdout"])
+
+        # Stop a long-running background job cleanly
+        r_long, _ = execute_tool(
+            "run_shell_command",
+            {"command": f"{sys.executable} -c \"import time; time.sleep(30)\"", "watch_timeout": 0.3},
+            cfg_admin,
+        )
+        self.assertTrue(r_long.get("background"))
+        r_stop, _ = execute_tool("stop_command_job", {"job_id": r_long["job_id"]}, cfg_admin)
+        self.assertTrue(r_stop["ok"])
+
+        # 10. Seamless POSIX PTY sudo password prompt detection & redaction
+        self.assertTrue(detect_password_prompt("[sudo] password for alex:"))
+        self.assertTrue(detect_password_prompt("Password:"))
+        self.assertFalse(detect_password_prompt("Downloading packages..."))
+        secret = "s3cr3t-pass-987"
+        fake_sudo_cmd = (
+            f"{sys.executable} -c \""
+            "import sys; sys.stdout.write('[sudo] password for tester: '); sys.stdout.flush(); "
+            "pw = sys.stdin.readline().strip(); "
+            f"print('AUTH_OK' if pw == '{secret}' else 'AUTH_FAIL', flush=True)\""
+        )
+        vm = VirtualJobManager()
+        r_pw = vm.start_command(
+            fake_sudo_cmd,
+            cwd=self.tmp,
+            env=dict(os.environ),
+            watch_timeout=5.0,
+            password_prompt_fn=lambda _p: secret,
+        )
+        self.assertTrue(r_pw["ok"], r_pw)
+        self.assertIn("AUTH_OK", r_pw["stdout"])
+        self.assertNotIn(secret, r_pw["stdout"])
+        self.assertEqual(r_pw["sudo_prompts_handled"], 1)
+
+    def test_v357_go_command_engine_os_optimizations_and_privacy(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        from dysfunc_cli import __version__
+        from dysfunc_cli.ascii_art import Style, render_info_box, render_step_progress
+        from dysfunc_cli.cli import main
+        from dysfunc_cli.commands import SUBCOMMANDS
+        from dysfunc_cli.config import load_config, save_config
+        from dysfunc_cli.drives import _MACOS_SKIP_VOLUMES
+        from dysfunc_cli.go_runner import (
+            BUILTIN_GO_ALIASES,
+            execute_go_plan,
+            handle_go_management,
+            merged_go_aliases,
+            parse_go_tokens,
+        )
+        from dysfunc_cli.platform_check import backup_tool_note, get_os_profile
+        from dysfunc_cli.utils import sanitize_filename
+
+        # 1. Version bump, removed sweep/ytdlp/dl commands, docs & trust notice
+        self.assertEqual(__version__, "3.5.8")
+        self.assertIn("go", SUBCOMMANDS)
+        self.assertNotIn("sweep", SUBCOMMANDS)
+        self.assertNotIn("ytdlp", SUBCOMMANDS)
+        self.assertNotIn("dl", SUBCOMMANDS)
+
+        root_pkg = Path(__file__).resolve().parent.parent
+        privacy_txt = (root_pkg / "PRIVACY_AND_DISCLAIMER.md").read_text(encoding="utf-8").lower()
+        for phrase in ("no malware", "simplstudios", "no control", "timeshift", "time machine", "file history"):
+            self.assertIn(phrase, privacy_txt)
+        readme_txt = (root_pkg / "README.md").read_text(encoding="utf-8").lower()
+        for phrase in ("no malware", "simplstudios", "source code", "outside simplstudios", "dysfunc go"):
+            self.assertIn(phrase, readme_txt)
+        self.assertIn("3.5.7", (root_pkg / "CHANGELOG.md").read_text(encoding="utf-8"))
+
+        # 2. OS optimizations (Linux/macOS/Windows profiles, Windows reserved names, macOS skip volumes)
+        prof = get_os_profile()
+        self.assertIn(prof["os"], ("linux", "macos", "windows"))
+        self.assertIn("Timeshift", backup_tool_note("linux"))
+        self.assertIn("Time Machine", backup_tool_note("macos"))
+        self.assertIn("File History", backup_tool_note("windows"))
+        self.assertEqual(sanitize_filename("CON.txt"), "CON_file.txt")
+        self.assertEqual(sanitize_filename("nul"), "nul_file")
+        self.assertIn("Preboot", _MACOS_SKIP_VOLUMES)
+        self.assertIn("Recovery", _MACOS_SKIP_VOLUMES)
+
+        # 3. Manual Mode box UI helpers
+        st = Style(enabled=False)
+        self.assertIn("STEP 2 OF 4", render_step_progress(st, 2, 4, "PREVIEW", "Checking files"))
+        self.assertIn("Folder Dashboard", render_info_box(st, "Folder Dashboard", [("Items", "12")]))
+
+        # 4. Flexible `dysfunc go` parser (exact user style: `delete <file> d-files x`)
+        go_dir = self.tmp / "go_box"
+        go_dir.mkdir(parents=True, exist_ok=True)
+        (go_dir / "old_note.txt").write_text("remove me specifically", encoding="utf-8")
+        (go_dir / "same.txt").write_text("identical bytes", encoding="utf-8")
+        (go_dir / "same copy.txt").write_text("identical bytes", encoding="utf-8")
+        (go_dir / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+        (go_dir / "bad:name*.txt").write_text("clean me", encoding="utf-8")
+        (go_dir / "temp.tmp").write_text("glob target", encoding="utf-8")
+        (go_dir / "empty_folder").mkdir()
+
+        plan = parse_go_tokens(
+            ["delete", "old_note.txt", "*.tmp", "d-files", "j-files", "hash", "sort", "type", "clean", "e-dirs", "report", "x"],
+            default_target=go_dir,
+        )
+        self.assertTrue(plan.auto_yes)
+        self.assertTrue(plan.do_delete)
+        self.assertTrue(plan.del_dupes and plan.del_junk and plan.hash_dupes)
+        self.assertEqual(plan.del_patterns, ["old_note.txt", "*.tmp"])
+        self.assertEqual(plan.sort_mode, "type")
+        self.assertTrue(plan.do_clean_names and plan.do_prune_dirs and plan.do_report)
+
+        buf_run = io.StringIO()
+        with redirect_stdout(buf_run):
+            ok, stats = execute_go_plan(plan, style=st)
+        self.assertTrue(ok, stats)
+        self.assertFalse((go_dir / "old_note.txt").exists())
+        self.assertFalse((go_dir / "temp.tmp").exists())
+        self.assertFalse((go_dir / "empty_folder").exists())
+        self.assertGreaterEqual(int(stats["deleted"]), 3)
+        self.assertGreaterEqual(int(stats["organized"]), 1)
+        self.assertTrue((go_dir / ".dysfunc-undo.json").exists())
+        self.assertTrue((go_dir / "dysfunc-data" / "dysfunc-report.txt").exists())
+
+        # 5. Built-in + user-customizable `go` shortcuts (save / aliases / expand / drop)
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(self.tmp / "cfg_go")
+        try:
+            self.assertIn("tidy", BUILTIN_GO_ALIASES)
+            buf_m = io.StringIO()
+            with redirect_stdout(buf_m):
+                rc_save = handle_go_management(["save", "quickclean", "delete j-files d-files clean"], st)
+            self.assertEqual(rc_save, 0)
+            cfg = load_config()
+            self.assertIn("quickclean", cfg.go_aliases)
+
+            expanded = parse_go_tokens(["quickclean", "x"], default_target=go_dir, aliases=merged_go_aliases(cfg))
+            self.assertTrue(expanded.del_junk and expanded.del_dupes and expanded.do_clean_names and expanded.auto_yes)
+
+            # Cycle guard: self-referential shortcut does not hang
+            cfg.go_aliases["loop"] = "loop x"
+            save_config(cfg)
+            loop_plan = parse_go_tokens(["loop"], default_target=go_dir, aliases=merged_go_aliases(cfg))
+            self.assertTrue(loop_plan.auto_yes)
+
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(handle_go_management(["aliases"], st), 0)
+                self.assertEqual(handle_go_management(["drop", "quickclean"], st), 0)
+            self.assertNotIn("quickclean", load_config().go_aliases)
+        finally:
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+        # 6. Preview mode (`p`) never mutates files
+        prev_dir = self.tmp / "go_preview"
+        prev_dir.mkdir(parents=True, exist_ok=True)
+        (prev_dir / "keep.txt").write_text("stay here", encoding="utf-8")
+        p_plan = parse_go_tokens(["delete", "keep.txt", "p"], default_target=prev_dir)
+        self.assertTrue(p_plan.dry_run)
+        with redirect_stdout(io.StringIO()):
+            ok_p, _ = execute_go_plan(p_plan, style=st)
+        self.assertTrue(ok_p)
+        self.assertTrue((prev_dir / "keep.txt").exists())
+
+        # 7. CLI `dysfunc go help` & `dysfunc help go` dispatch cleanly
+        for args in (["--no-color", "go", "help"], ["--no-color", "help", "go"]):
+            buf_h = io.StringIO()
+            with redirect_stdout(buf_h):
+                rc = main(args)
+            self.assertEqual(rc, 0, f"{args} exited {rc}")
+            self.assertIn("d-files", buf_h.getvalue())
+
+    def test_v358_ai_blocks_disclaimers_reads_changelog_and_project_files(self) -> None:
+        from dysfunc_cli import __version__
+        from dysfunc_cli.ai_agent import build_system_prompt
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+        from dysfunc_cli.memory import format_memory_context
+
+        self.assertEqual(__version__, "3.5.8")
+        cfg = DysFuncConfig(
+            default_workspace=str(self.tmp),
+            permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+        )
+
+        # 1. read_docs lists allowed docs (incl. changelog & readme) and NEVER lists disclaimers
+        r_list, _ = execute_tool("read_docs", {"doc": "list"}, cfg)
+        self.assertTrue(r_list["ok"], r_list)
+        ids = {d["id"] for d in r_list["docs"]}
+        self.assertEqual(ids, {"tutorial", "changelog", "readme", "ai_guide", "custom_providers"})
+        self.assertEqual(r_list.get("label"), "project files")
+
+        # 2. AI can read changelog & tutorial
+        r_cl, _ = execute_tool("read_docs", {"doc": "changelog", "max_lines": 40}, cfg)
+        self.assertTrue(r_cl["ok"], r_cl)
+        self.assertIn("v3.5.8", r_cl["content"])
+
+        r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "max_lines": 20}, cfg)
+        self.assertTrue(r_tut["ok"], r_tut)
+        self.assertIn("3.5.8", r_tut["content"])
+
+        # 3. AI reading README gets disclaimer/trust footer stripped
+        r_rm, _ = execute_tool("read_docs", {"doc": "readme", "max_lines": 200}, cfg)
+        self.assertTrue(r_rm["ok"], r_rm)
+        self.assertNotIn("Trust, Safety & Open-Source Notice", r_rm["content"])
+        self.assertNotIn("PRIVACY_AND_DISCLAIMER.md", r_rm["content"])
+
+        # 4. read_docs explicitly blocks disclaimer / privacy names
+        for bad_doc in ("privacy", "disclaimer", "privacy_and_disclaimer", "tos", "legal"):
+            rb, _ = execute_tool("read_docs", {"doc": bad_doc}, cfg)
+            self.assertFalse(rb["ok"], f"{bad_doc} should be blocked")
+
+        # 5. read_file & search_text block disclaimer/privacy files
+        disc_file = self.tmp / "PRIVACY_AND_DISCLAIMER.md"
+        disc_file.write_text("SECRET_LEGAL_SENTINEL no liability disclaimer", encoding="utf-8")
+        normal_file = self.tmp / "notes.md"
+        normal_file.write_text("SECRET_LEGAL_SENTINEL normal user note", encoding="utf-8")
+
+        rf, _ = execute_tool("read_file", {"path": str(disc_file)}, cfg)
+        self.assertFalse(rf["ok"], rf)
+        self.assertIn("excluded from AI context", rf["error"])
+
+        rs, _ = execute_tool("search_text", {"path": str(self.tmp), "query": "SECRET_LEGAL_SENTINEL"}, cfg)
+        self.assertTrue(rs["ok"], rs)
+        hit_paths = [h["path"] for h in rs["hits"]]
+        self.assertTrue(any(p.endswith("notes.md") for p in hit_paths))
+        self.assertFalse(any("PRIVACY_AND_DISCLAIMER.md" in p for p in hit_paths))
+
+        # 6. System prompt & memory context use "project files" and omit disclaimer/Timeshift boilerplate
+        sp = build_system_prompt(cfg, self.tmp)
+        self.assertIn("project files", sp.lower())
+        self.assertIn("changelog", sp)
+        self.assertNotIn("PRIVACY_AND_DISCLAIMER", sp)
+        self.assertNotIn("Timeshift", sp)
+        self.assertNotIn("Time Machine", sp)
+        self.assertNotIn("File History", sp)
+
+        old_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(self.tmp / "cfg_proj")
+        try:
+            mem_ctx = format_memory_context(self.tmp)
+            self.assertIn("PROJECT FILE — PREFERENCES.md", mem_ctx)
+            self.assertIn("PROJECT FILE — MEMORY.md", mem_ctx)
+        finally:
+            if old_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_env
 
 
 if __name__ == "__main__":

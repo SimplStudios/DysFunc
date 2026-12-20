@@ -1,5 +1,5 @@
 #!/bin/sh
-# DysFunc Uninstaller (Linux only, POSIX sh — works with `curl ... | sudo sh`)
+# DysFunction Uninstaller (Linux & macOS, POSIX sh — works with `curl ... | sudo sh`)
 #
 # One-line uninstall:
 #   curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/uninstall.sh | sudo sh
@@ -9,10 +9,13 @@
 
 set -eu
 
-if [ "$(uname -s)" != "Linux" ]; then
-  echo "DysFunc only runs on Linux."
-  exit 1
-fi
+case "$(uname -s)" in
+  Linux|Darwin) ;;
+  *)
+    echo "uninstall.sh supports Linux and macOS."
+    exit 1
+    ;;
+esac
 
 MODE="system"
 CUSTOM_PREFIX=""
@@ -67,7 +70,7 @@ if [ -d "$LIB_DIR" ]; then
 fi
 
 echo ""
-echo "  DysFunc has been uninstalled from ${PREFIX}."
+echo "  DysFunction has been uninstalled from ${PREFIX}."
 echo "  Your files, drives, and reports were untouched."
 echo "  Thanks for giving it a spin — have a wonderful day!"
 echo ""

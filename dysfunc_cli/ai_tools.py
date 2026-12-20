@@ -36,7 +36,10 @@ from .organizer import (
     plan_sort_by_date,
     plan_sort_by_type,
 )
-from .platform_check import get_real_user_info, is_protected_path
+from .platform_check import get_real_user_info, is_macos, is_protected_path, is_windows
+from .virtual_shell import GLOBAL_JOB_MANAGER, shape_output
+from .web_search import inspect_site as web_inspect_site
+from .web_search import tavily_search
 from .polish import (
     apply_rename_doctor,
     build_storage_snapshot,
@@ -633,7 +636,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="read_memory",
         permission="none",
-        description="Read persistent MEMORY.md (global or workspace-local .dysfunc/MEMORY.md).",
+        description="Read your project file `MEMORY.md` (global or workspace-local `.dysfunc/MEMORY.md`).",
         parameters={
             "type": "object",
             "properties": {
@@ -646,7 +649,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="update_memory",
         permission="none",
-        description="Append or replace persistent MEMORY.md with important facts (OS, projects, user context) to remember across sessions.",
+        description="Append or replace your project file `MEMORY.md` with important facts (OS, projects, user context) to remember across sessions.",
         parameters={
             "type": "object",
             "properties": {
@@ -661,13 +664,13 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="read_preferences",
         permission="none",
-        description="Read persistent PREFERENCES.md (tone, humor, formatting, and workflow style preferences).",
+        description="Read your project file `PREFERENCES.md` (tone, humor, formatting, and workflow style preferences).",
         parameters={"type": "object", "properties": {}, "required": []},
     ),
     ToolSpec(
         name="update_preferences",
         permission="none",
-        description="Append or replace PREFERENCES.md when the user asks to change your tone, humor, formatting, or default habits.",
+        description="Append or replace your project file `PREFERENCES.md` when the user asks to change your tone, humor, formatting, or default habits.",
         parameters={
             "type": "object",
             "properties": {
@@ -681,16 +684,17 @@ TOOL_SPECS: list[ToolSpec] = [
         name="read_docs",
         permission="none",
         description=(
-            "Read DysFunc's built-in technical documentation (`TUTORIAL.md`, `AI_GUIDE.md`, or `CUSTOM_PROVIDERS.md`). "
-            "Use this whenever you need exact CLI flags, module internals, receipt schemas, or workflow steps."
+            "Read DysFunction's project files & docs (`tutorial`, `changelog`, `readme`, `ai_guide`, or `custom_providers`). "
+            "Use this whenever you need exact CLI commands (`dysfunc go`, etc.), release notes, module internals, or setup steps. "
+            "Legal/disclaimer documents are intentionally excluded from AI context."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "doc": {
                     "type": "string",
-                    "enum": ["tutorial", "ai_guide", "custom_providers", "list"],
-                    "description": "Which doc to read (default 'tutorial'). Use 'list' to see available docs.",
+                    "enum": ["tutorial", "changelog", "readme", "ai_guide", "custom_providers", "list"],
+                    "description": "Which project file to read (default 'tutorial'). Use 'list' to see available docs.",
                 },
                 "query": {"type": "string", "description": "Optional keyword to search matching sections/lines."},
                 "start_line": {"type": "integer", "description": "1-indexed start line (default 1)."},
@@ -699,47 +703,131 @@ TOOL_SPECS: list[ToolSpec] = [
             "required": [],
         },
     ),
-    # ── ADMIN tool (OFF by default — DANGEROUS) ───────────────────────────────
+    # ── Web search & site inspection (Tavily default) ─────────────────────────
+    ToolSpec(
+        name="search_tool",
+        permission="none",
+        description=(
+            "Default web search tool (powered by Tavily API; requires user's Tavily key). "
+            "Returns a direct answer summary plus cleanly organized ranked results (title, domain, URL, snippet)."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query."},
+                "search_depth": {"type": "string", "enum": ["basic", "advanced"], "description": "Default 'basic'."},
+                "max_results": {"type": "integer", "description": "1-12 results (default 6)."},
+                "topic": {"type": "string", "enum": ["general", "news"], "description": "Default 'general'."},
+                "include_answer": {"type": "boolean", "description": "Include concise answer summary (default true)."},
+                "include_domains": {"type": "array", "items": {"type": "string"}},
+                "exclude_domains": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["query"],
+        },
+    ),
+    ToolSpec(
+        name="inspect_site",
+        permission="none",
+        description=(
+            "Fetch and read clean readable text from a specific URL/webpage. "
+            "Uses Tavily extract when configured and falls back smoothly to direct HTML text extraction."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Website URL to inspect."},
+                "extract_depth": {"type": "string", "enum": ["basic", "advanced"], "description": "Default 'basic'."},
+                "max_chars": {"type": "integer", "description": "Max characters to return (default 8000, max 24000)."},
+            },
+            "required": ["url"],
+        },
+    ),
+    # ── ADMIN tools (OFF by default — DANGEROUS) ──────────────────────────────
     ToolSpec(
         name="run_shell_command",
         permission="admin",
         description=(
-            "DANGEROUS (requires Admin=ON): run ANY Linux terminal command with full output control "
-            "(timeout, env, stdin, ANSI stripping, grep filter, head/tail slicing, merge_stderr, and saving full output to dysfunc-data/)."
+            "ADMIN: run any terminal command like a virtual computer (supports Linux, macOS, Windows). "
+            "Long commands (downloads/installs/builds) automatically stay running in the background and return a job_id "
+            "instead of timing out — watch them with check_command_job/wait_for_command. "
+            "On Linux/macOS TTYs, `sudo` password prompts are typed directly by the user without stopping or restarting the AI."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "Shell command to execute."},
-                "cwd": {"type": "string", "description": "Working directory (defaults to default_workspace or cwd)."},
-                "timeout": {"type": "integer", "description": "Timeout in seconds (default 30, max 300)."},
-                "env": {"type": "object", "description": "Optional extra environment variables (key: value strings)."},
+                "cwd": {"type": "string", "description": "Working directory."},
+                "watch_timeout": {"type": "number", "description": "Seconds to wait before returning live background job_id (default 15)."},
+                "background": {"type": "boolean", "description": "Return immediately as a background job (default false)."},
+                "timeout": {"type": "integer", "description": "Optional alias for watch_timeout (or hard kill limit when hard_timeout=true)."},
+                "hard_timeout": {"type": "boolean", "description": "Kill command instead of keeping it in background if timeout elapses (default false)."},
+                "env": {"type": "object", "description": "Extra environment variables."},
                 "stdin_text": {"type": "string", "description": "Optional text piped to stdin."},
-                "max_output_chars": {"type": "integer", "description": "Max characters per stream returned (default 12000, max 50000)."},
-                "head_lines": {"type": "integer", "description": "Return only the first N lines after optional grep."},
-                "tail_lines": {"type": "integer", "description": "Return only the last N lines after optional grep (great for logs)."},
-                "grep": {"type": "string", "description": "Optional case-insensitive regex/substring filter applied to output lines."},
-                "strip_ansi": {"type": "boolean", "description": "Strip ANSI color escape codes for clean reading (default true)."},
-                "merge_stderr": {"type": "boolean", "description": "Combine stderr into stdout (default false)."},
-                "save_output_to": {"type": "string", "description": "Optional filename to save full raw output inside dysfunc-data/."},
+                "max_output_chars": {"type": "integer", "description": "Max characters per stream (default 12000)."},
+                "head_lines": {"type": "integer"},
+                "tail_lines": {"type": "integer"},
+                "grep": {"type": "string", "description": "Case-insensitive regex/substring filter."},
+                "strip_ansi": {"type": "boolean", "description": "Default true."},
+                "merge_stderr": {"type": "boolean", "description": "Default false."},
+                "save_output_to": {"type": "string", "description": "Optional filename saved inside dysfunc-data/."},
             },
             "required": ["command"],
+        },
+    ),
+    ToolSpec(
+        name="check_command_job",
+        permission="admin",
+        description="ADMIN: inspect status, exit code, elapsed time, and live output/errors of a background command job (omit job_id to list all jobs).",
+        parameters={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Job ID returned by run_shell_command (optional)."},
+                "tail_lines": {"type": "integer", "description": "Default 40."},
+                "grep": {"type": "string"},
+                "max_output_chars": {"type": "integer"},
+            },
+            "required": [],
+        },
+    ),
+    ToolSpec(
+        name="wait_for_command",
+        permission="admin",
+        description="ADMIN: wait up to wait_seconds for a background command job to finish so you can keep going or celebrate completion.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "wait_seconds": {"type": "number", "description": "Default 25, max 120."},
+                "tail_lines": {"type": "integer", "description": "Default 40."},
+                "grep": {"type": "string"},
+            },
+            "required": ["job_id"],
+        },
+    ),
+    ToolSpec(
+        name="stop_command_job",
+        permission="admin",
+        description="ADMIN: stop a stuck background command job cleanly.",
+        parameters={
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}},
+            "required": ["job_id"],
         },
     ),
     ToolSpec(
         name="view_recycle_bin",
         permission="admin",
         description=(
-            "ADMIN ONLY (requires Admin=ON): inspect the Linux desktop Recycle Bin / Trash "
-            "(~/.local/share/Trash/files + .trashinfo original paths & deletion timestamps, plus optional .dysfunc_trash or mount .Trash-* path)."
+            "ADMIN: inspect the OS Recycle Bin / Trash (Linux ~/.local/share/Trash + .trashinfo, macOS ~/.Trash, Windows $Recycle.Bin) "
+            "plus workspace .dysfunc_trash."
         ),
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Optional case-insensitive filter matching file name or original path."},
-                "sort_by": {"type": "string", "enum": ["date_desc", "date_asc", "size_desc", "name"], "description": "Default 'date_desc'."},
-                "limit": {"type": "integer", "description": "Max items to return (default 60, max 250)."},
-                "extra_path": {"type": "string", "description": "Optional Trash folder or drive root to check alongside desktop Trash."},
+                "query": {"type": "string", "description": "Optional filter matching name or original path."},
+                "sort_by": {"type": "string", "enum": ["date_desc", "date_asc", "size_desc", "name"]},
+                "limit": {"type": "integer", "description": "Default 60, max 250."},
+                "extra_path": {"type": "string", "description": "Optional Trash folder or drive root."},
             },
             "required": [],
         },
@@ -801,6 +889,42 @@ _USER_FOLDER_SHORTHANDS = {
     "pictures": "Pictures",
     "videos": "Videos",
 }
+
+
+# Human-only legal/disclaimer documents kept OUT of AI context so models stay warm & focused.
+_AI_BLOCKED_DOC_NAMES = frozenset({
+    "privacy_and_disclaimer.md",
+    "disclaimer.md",
+    "disclaimers.md",
+    "privacy.md",
+    "privacy_policy.md",
+    "tos.md",
+    "terms.md",
+    "terms_of_service.md",
+    "legal.md",
+})
+
+
+def _is_ai_blocked_doc(path: Path) -> bool:
+    low = path.name.lower()
+    if low in _AI_BLOCKED_DOC_NAMES:
+        return True
+    if ("disclaimer" in low or "privacy_policy" in low) and path.suffix.lower() in (".md", ".txt", ".rst"):
+        return True
+    return False
+
+
+def _strip_disclaimer_footer(markdown_text: str) -> str:
+    """Remove human-only trust/disclaimer footer sections before returning README to the AI."""
+    kept: list[str] = []
+    for line in markdown_text.splitlines():
+        low = line.strip().lower()
+        if low.startswith("## ") and any(k in low for k in ("trust, safety", "disclaimer", "privacy policy")):
+            break
+        if "privacy_and_disclaimer.md" in low:
+            continue
+        kept.append(line)
+    return "\n".join(kept).rstrip() + "\n"
 
 
 def _resolve_user_path(raw: str) -> Path:
@@ -1060,6 +1184,11 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
 
         if name == "read_file":
             p = _resolve_user_path(args["path"])
+            if _is_ai_blocked_doc(p):
+                return {
+                    "ok": False,
+                    "error": "Skipped: legal/disclaimer files are human-only and excluded from AI context.",
+                }, False
             blocked = _check_path_access(p, perms, for_write=False)
             if blocked:
                 return blocked, False
@@ -1094,6 +1223,8 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             idx = fast_scan(p.resolve())
             for f in idx.files:
                 if f.size > 2 * 1024 * 1024:
+                    continue
+                if _is_ai_blocked_doc(f.path):
                     continue
                 if _check_path_access(f.path, perms, for_write=False):
                     continue
@@ -2253,24 +2384,34 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             }, False
 
         if name == "read_docs":
-            docs_dir = Path(__file__).resolve().parent.parent / "docs"
-            doc_map = {
-                "tutorial": "TUTORIAL.md",
-                "ai_guide": "AI_GUIDE.md",
-                "custom_providers": "CUSTOM_PROVIDERS.md",
+            pkg_root = Path(__file__).resolve().parent.parent
+            docs_dir = pkg_root / "docs"
+            doc_map: dict[str, Path] = {
+                "tutorial": docs_dir / "TUTORIAL.md",
+                "changelog": pkg_root / "CHANGELOG.md",
+                "readme": pkg_root / "README.md",
+                "ai_guide": docs_dir / "AI_GUIDE.md",
+                "custom_providers": docs_dir / "CUSTOM_PROVIDERS.md",
             }
             choice = str(args.get("doc", "tutorial")).strip().lower()
+            if choice in ("privacy", "disclaimer", "privacy_and_disclaimer", "tos", "terms", "legal"):
+                return {
+                    "ok": False,
+                    "error": "Skipped: legal/disclaimer files are human-only and excluded from AI context.",
+                }, False
             if choice == "list":
                 available = [
-                    {"id": k, "file": v, "exists": (docs_dir / v).exists()}
-                    for k, v in doc_map.items()
+                    {"id": k, "file": p.name, "exists": p.exists()}
+                    for k, p in doc_map.items()
                 ]
-                return {"ok": True, "docs_dir": str(docs_dir), "docs": available}, False
-            fname = doc_map.get(choice, "TUTORIAL.md")
-            target = docs_dir / fname
+                return {"ok": True, "label": "project files", "docs": available}, False
+            target = doc_map.get(choice, doc_map["tutorial"])
+            fname = target.name
             if not target.exists():
-                return {"ok": False, "error": f"Documentation file not found: {target}"}, False
+                return {"ok": False, "error": f"Project file not found: {target}"}, False
             text = target.read_text(encoding="utf-8", errors="replace")
+            if choice == "readme":
+                text = _strip_disclaimer_footer(text)
             all_lines = text.splitlines()
             query = str(args.get("query", "")).strip()
             if query:
@@ -2307,6 +2448,28 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 "content": chunk,
             }, False
 
+        if name == "search_tool":
+            res = tavily_search(
+                api_key=cfg.active_tavily_key(),
+                query=str(args.get("query", "")),
+                search_depth=str(args.get("search_depth", "basic")),
+                max_results=int(args.get("max_results", 6) or 6),
+                topic=str(args.get("topic", "general")),
+                include_answer=bool(args.get("include_answer", True)),
+                include_domains=args.get("include_domains") if isinstance(args.get("include_domains"), list) else None,
+                exclude_domains=args.get("exclude_domains") if isinstance(args.get("exclude_domains"), list) else None,
+            )
+            return res, False
+
+        if name == "inspect_site":
+            res = web_inspect_site(
+                url=str(args.get("url", "")),
+                tavily_api_key=cfg.active_tavily_key(),
+                extract_depth=str(args.get("extract_depth", "basic")),
+                max_chars=int(args.get("max_chars", 8000) or 8000),
+            )
+            return res, False
+
         if name == "run_shell_command":
             command = str(args.get("command", "")).strip()
             if not command:
@@ -2316,7 +2479,6 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 if args.get("cwd")
                 else (Path(cfg.default_workspace).resolve() if cfg.default_workspace and Path(cfg.default_workspace).exists() else Path.cwd().resolve())
             )
-            timeout_s = min(300, max(1, int(args.get("timeout", 30))))
             max_chars = min(50000, max(200, int(args.get("max_output_chars", 12000))))
             strip_ansi = bool(args.get("strip_ansi", True))
             merge_stderr = bool(args.get("merge_stderr", False))
@@ -2324,6 +2486,9 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             head_n = int(args["head_lines"]) if args.get("head_lines") is not None else None
             tail_n = int(args["tail_lines"]) if args.get("tail_lines") is not None else None
             stdin_text = str(args["stdin_text"]) if args.get("stdin_text") is not None else None
+            hard_timeout = bool(args.get("hard_timeout", False))
+            watch_s = float(args.get("watch_timeout") if args.get("watch_timeout") is not None else args.get("timeout", 15))
+            background = bool(args.get("background", False))
 
             run_env = os.environ.copy()
             extra_env = args.get("env")
@@ -2331,101 +2496,190 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 for ek, ev in extra_env.items():
                     run_env[str(ek)] = str(ev)
 
-            t0 = time.monotonic()
-            try:
-                proc = subprocess.run(
-                    command,
-                    shell=True,
-                    cwd=str(cwd_path),
-                    env=run_env,
-                    input=stdin_text,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
-                    text=True,
-                    timeout=timeout_s,
-                    check=False,
-                )
-                timed_out = False
-                rc = proc.returncode
-                raw_out = proc.stdout or ""
-                raw_err = "" if merge_stderr else (proc.stderr or "")
-            except subprocess.TimeoutExpired as exc:
-                timed_out = True
-                rc = -1
-                raw_out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", errors="replace") if exc.stdout else "")
-                raw_err = "" if merge_stderr else (
-                    exc.stderr if isinstance(exc.stderr, str) else (exc.stderr.decode("utf-8", errors="replace") if exc.stderr else "")
-                )
-            elapsed = round(time.monotonic() - t0, 2)
-
-            ansi_re = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-
-            def _shape_output(raw: str) -> tuple[str, int, bool]:
-                txt = ansi_re.sub("", raw) if strip_ansi else raw
-                lines = txt.splitlines()
-                total_lines = len(lines)
-                if grep_pat:
-                    try:
-                        rx = re.compile(grep_pat, re.IGNORECASE)
-                        lines = [ln for ln in lines if rx.search(ln)]
-                    except re.error:
-                        gl = grep_pat.casefold()
-                        lines = [ln for ln in lines if gl in ln.casefold()]
-                truncated = False
-                if head_n is not None and head_n >= 0:
-                    if len(lines) > head_n:
-                        truncated = True
-                    lines = lines[:head_n]
-                if tail_n is not None and tail_n >= 0:
-                    if len(lines) > tail_n:
-                        truncated = True
-                    lines = lines[-tail_n:] if tail_n > 0 else []
-                joined = "\n".join(lines)
-                if len(joined) > max_chars:
-                    joined = joined[:max_chars] + f"\n...[truncated to {max_chars} chars]"
-                    truncated = True
-                return joined, total_lines, truncated
-
-            saved_path = ""
+            save_file: Path | None = None
             save_name = str(args.get("save_output_to", "")).strip()
             if save_name:
-                safe_name = Path(save_name).name
-                data_dir = cwd_path / DATA_DIRNAME
-                data_dir.mkdir(parents=True, exist_ok=True)
-                dest_file = data_dir / safe_name
-                content_to_save = raw_out + (f"\n--- STDERR ---\n{raw_err}" if raw_err else "")
-                dest_file.write_text(ansi_re.sub("", content_to_save) if strip_ansi else content_to_save, encoding="utf-8")
-                saved_path = str(dest_file)
+                save_file = cwd_path / DATA_DIRNAME / Path(save_name).name
 
-            out_txt, out_lines, out_trunc = _shape_output(raw_out)
-            err_txt, err_lines, err_trunc = _shape_output(raw_err)
-            return {
-                "ok": (rc == 0) and (not timed_out),
-                "command": command,
-                "cwd": str(cwd_path),
-                "returncode": rc,
-                "timed_out": timed_out,
-                "elapsed_sec": elapsed,
-                "stdout": out_txt,
-                "stderr": err_txt,
-                "total_stdout_lines": out_lines,
-                "total_stderr_lines": err_lines,
-                "stdout_truncated": out_trunc,
-                "stderr_truncated": err_trunc,
-                "saved_path": saved_path,
-            }, False
+            if hard_timeout and not background:
+                t0 = time.monotonic()
+                timeout_s = min(300, max(1, int(watch_s)))
+                try:
+                    proc = subprocess.run(
+                        command,
+                        shell=True,
+                        cwd=str(cwd_path),
+                        env=run_env,
+                        input=stdin_text,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+                        text=True,
+                        timeout=timeout_s,
+                        check=False,
+                    )
+                    timed_out = False
+                    rc = proc.returncode
+                    raw_out = proc.stdout or ""
+                    raw_err = "" if merge_stderr else (proc.stderr or "")
+                except subprocess.TimeoutExpired as exc:
+                    timed_out = True
+                    rc = -1
+                    raw_out = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout.decode("utf-8", errors="replace") if exc.stdout else "")
+                    raw_err = "" if merge_stderr else (
+                        exc.stderr if isinstance(exc.stderr, str) else (exc.stderr.decode("utf-8", errors="replace") if exc.stderr else "")
+                    )
+                elapsed = round(time.monotonic() - t0, 2)
+                saved_path = ""
+                if save_file is not None:
+                    save_file.parent.mkdir(parents=True, exist_ok=True)
+                    content_to_save = raw_out + (f"\n--- STDERR ---\n{raw_err}" if raw_err else "")
+                    ansi_re = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+                    save_file.write_text(ansi_re.sub("", content_to_save) if strip_ansi else content_to_save, encoding="utf-8")
+                    saved_path = str(save_file)
+                out_txt, out_lines, out_trunc = shape_output(
+                    raw_out, strip_ansi=strip_ansi, grep_pat=grep_pat,
+                    head_lines=head_n, tail_lines=tail_n, max_output_chars=max_chars,
+                )
+                err_txt, err_lines, err_trunc = shape_output(
+                    raw_err, strip_ansi=strip_ansi, grep_pat=grep_pat,
+                    head_lines=head_n, tail_lines=tail_n, max_output_chars=max_chars,
+                )
+                return {
+                    "ok": (rc == 0) and (not timed_out),
+                    "command": command,
+                    "cwd": str(cwd_path),
+                    "returncode": rc,
+                    "timed_out": timed_out,
+                    "background": False,
+                    "elapsed_sec": elapsed,
+                    "stdout": out_txt,
+                    "stderr": err_txt,
+                    "total_stdout_lines": out_lines,
+                    "total_stderr_lines": err_lines,
+                    "stdout_truncated": out_trunc,
+                    "stderr_truncated": err_trunc,
+                    "saved_path": saved_path,
+                }, False
+
+            res = GLOBAL_JOB_MANAGER.start_command(
+                command,
+                cwd_path,
+                run_env,
+                stdin_text=stdin_text,
+                watch_timeout=watch_s,
+                background=background,
+                strip_ansi=strip_ansi,
+                grep_pat=grep_pat,
+                head_lines=head_n,
+                tail_lines=tail_n,
+                max_output_chars=max_chars,
+                merge_stderr=merge_stderr,
+                save_to_file=save_file,
+                allow_interactive_sudo=True,
+            )
+            return res, False
+
+        if name == "check_command_job":
+            jid = str(args.get("job_id", "")).strip()
+            if not jid:
+                jobs = GLOBAL_JOB_MANAGER.list_jobs()
+                return {"ok": True, "count": len(jobs), "jobs": jobs}, False
+            job = GLOBAL_JOB_MANAGER.get(jid)
+            if not job:
+                return {"ok": False, "error": f"No background job found with id '{jid}'."}, False
+            return job.snapshot(
+                tail_lines=int(args.get("tail_lines", 40)),
+                grep_pat=str(args.get("grep", "")).strip(),
+                max_output_chars=min(50000, max(200, int(args.get("max_output_chars", 12000)))),
+            ), False
+
+        if name == "wait_for_command":
+            jid = str(args.get("job_id", "")).strip()
+            job = GLOBAL_JOB_MANAGER.get(jid)
+            if not job:
+                return {"ok": False, "error": f"No background job found with id '{jid}'."}, False
+            wait_s = min(120.0, max(0.2, float(args.get("wait_seconds", 25.0))))
+            job._done_event.wait(timeout=wait_s)
+            snap = job.snapshot(
+                tail_lines=int(args.get("tail_lines", 40)),
+                grep_pat=str(args.get("grep", "")).strip(),
+            )
+            if job.status == "running":
+                snap["note"] = f"{jid} is still running ({snap['elapsed_sec']}s) — call wait_for_command or check_command_job again."
+            return snap, False
+
+        if name == "stop_command_job":
+            return GLOBAL_JOB_MANAGER.stop(str(args.get("job_id", "")).strip()), False
 
         if name == "view_recycle_bin":
             _, real_home, uid = get_real_user_info()
-            xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+            items: list[dict[str, Any]] = []
+            checked: list[str] = []
             candidate_trashes: list[Path] = []
-            if xdg_data:
-                candidate_trashes.append(Path(xdg_data) / "Trash")
-            default_trash = real_home / ".local" / "share" / "Trash"
-            if default_trash not in candidate_trashes:
-                candidate_trashes.append(default_trash)
-
             extra_raw = str(args.get("extra_path", "")).strip()
+
+            if is_macos():
+                mac_trash = real_home / ".Trash"
+                checked.append(str(mac_trash))
+                if mac_trash.is_dir():
+                    try:
+                        for child in mac_trash.iterdir():
+                            is_dir = child.is_dir() and not child.is_symlink()
+                            try:
+                                sz = _dir_size_bytes(child) if is_dir else child.lstat().st_size
+                                dt = datetime.fromtimestamp(child.lstat().st_mtime).isoformat(timespec="seconds")
+                            except OSError:
+                                sz, dt = 0, ""
+                            items.append({
+                                "name": child.name,
+                                "path": str(child),
+                                "original_path": "(macOS Trash)",
+                                "deleted_at": dt,
+                                "kind": "dir" if is_dir else "file",
+                                "size_bytes": sz,
+                                "size_human": format_bytes(sz),
+                                "source": str(mac_trash),
+                            })
+                    except OSError:
+                        pass
+            elif is_windows():
+                sys_drive = os.environ.get("SystemDrive", "C:")
+                win_bin = Path(f"{sys_drive}\\$Recycle.Bin")
+                checked.append(str(win_bin))
+                if win_bin.exists():
+                    try:
+                        for sid_dir in win_bin.iterdir():
+                            if not sid_dir.is_dir():
+                                continue
+                            for child in sid_dir.iterdir():
+                                if child.name.startswith("$I"):
+                                    continue
+                                is_dir = child.is_dir()
+                                try:
+                                    sz = _dir_size_bytes(child) if is_dir else child.stat().st_size
+                                    dt = datetime.fromtimestamp(child.stat().st_mtime).isoformat(timespec="seconds")
+                                except OSError:
+                                    sz, dt = 0, ""
+                                items.append({
+                                    "name": child.name,
+                                    "path": str(child),
+                                    "original_path": "(Windows Recycle Bin)",
+                                    "deleted_at": dt,
+                                    "kind": "dir" if is_dir else "file",
+                                    "size_bytes": sz,
+                                    "size_human": format_bytes(sz),
+                                    "source": str(win_bin),
+                                })
+                    except OSError:
+                        pass
+            else:
+                xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+                if xdg_data:
+                    candidate_trashes.append(Path(xdg_data) / "Trash")
+                default_trash = real_home / ".local" / "share" / "Trash"
+                if default_trash not in candidate_trashes:
+                    candidate_trashes.append(default_trash)
+
             if extra_raw:
                 ep = _resolve_user_path(extra_raw)
                 if (ep / "files").is_dir():
@@ -2433,8 +2687,6 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 elif uid is not None and (ep / f".Trash-{uid}" / "files").is_dir():
                     candidate_trashes.insert(0, ep / f".Trash-{uid}")
 
-            items: list[dict[str, Any]] = []
-            checked: list[str] = []
             seen_roots: set[str] = set()
             for tr in candidate_trashes:
                 key = str(tr)

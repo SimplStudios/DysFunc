@@ -1,4 +1,4 @@
-"""Semantic version checker and safe auto-updater from SimplStudios/DysFunc on GitHub."""
+"""Semantic version checker and safe auto-updater for DysFunction (SimplStudios/DysFunc on GitHub)."""
 
 from __future__ import annotations
 
@@ -74,7 +74,7 @@ def check_for_update(
 
     url = fetch_url or REMOTE_INIT_URL
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": f"DysFunc/{__version__}"})
+        req = urllib.request.Request(url, headers={"User-Agent": f"DysFunction/{__version__}"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read(4096).decode("utf-8", errors="ignore")
     except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -102,13 +102,29 @@ def check_for_update(
 
 def perform_update(style: Style) -> tuple[bool, str]:
     """
-    Download and run the official install.sh from SimplStudios/DysFunc.
-    Automatically detects user-only (~/.local) vs system-wide (/usr/local) install.
+    Download and run the official installer from SimplStudios/DysFunc.
+    Uses install.ps1 on Windows, install.sh on Linux & macOS.
     """
+    from .platform_check import is_windows
+
+    if is_windows():
+        ps_url = f"https://raw.githubusercontent.com/{__repo_owner__}/{__repo_name__}/{__repo_branch__}/install.ps1"
+        ps_exe = "powershell"
+        try:
+            proc = subprocess.run(
+                [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", f"irm '{ps_url}' | iex"],
+                check=False,
+            )
+        except (FileNotFoundError, OSError) as exc:
+            return False, f"Failed to run PowerShell updater: {exc}"
+        if proc.returncode != 0:
+            return False, f"Windows updater exited with status {proc.returncode}."
+        return True, "Updated cleanly! Re-run `dysfunc` to use the latest version."
+
     script_path = os.path.realpath(__file__)
     is_user_install = "/.local/" in script_path
     try:
-        req = urllib.request.Request(REMOTE_INSTALL_URL, headers={"User-Agent": f"DysFunc/{__version__}"})
+        req = urllib.request.Request(REMOTE_INSTALL_URL, headers={"User-Agent": f"DysFunction/{__version__}"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             installer = resp.read().decode("utf-8")
     except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -141,7 +157,7 @@ def maybe_auto_update_on_start(cfg: DysFuncConfig, style: Style) -> None:
     res = check_for_update(cfg, force=False, timeout=2.0)
     if not res.update_available:
         return
-    print(f"\n  {style.bright_yellow('↑ Update available:')} DysFunc v{res.current_version} → {style.bright_green(f'v{res.latest_version}')}")
+    print(f"\n  {style.bright_yellow('↑ Update available:')} DysFunction v{res.current_version} → {style.bright_green(f'v{res.latest_version}')}")
     if cfg.auto_update:
         print(f"  {style.dim('Auto-updating from github.com/SimplStudios/DysFunc...')}")
         ok, msg = perform_update(style)
