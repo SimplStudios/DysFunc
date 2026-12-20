@@ -20,7 +20,7 @@ WELCOME_BANNER = r"""
 COMPACT_BANNER = "=== DysFunction ==="
 
 BYE_ART = r"""
-   \o/  Clean exit (status 0)
+   \o/  All set!
     |
    / \
 """.strip("\n")
@@ -111,7 +111,7 @@ def _detected_os_label() -> str:
 
 
 def render_welcome(style: Style, version: str = __version__) -> str:
-    """Render DysFunction's upgraded two-line double-bordered ASCII startup box."""
+    """Render DysFunction's clean two-line double-bordered startup box."""
     width = terminal_width()
     os_label = _detected_os_label()
     lines: list[str] = []
@@ -123,25 +123,25 @@ def render_welcome(style: Style, version: str = __version__) -> str:
         bot = "╚" + ("═" * inner) + "╝"
         lines.append(style.bright_cyan(WELCOME_BANNER))
         lines.append("")
-        line1 = f"  Welcome to DysFunction!  ·  v{version}  ·  {os_label}"
-        line2 = "  by SimplStudios  ·  Organize your digital life  ·  `dysfunc`"
+        line1 = f"  Welcome to DysFunction  ·  v{version}  ·  {os_label}"
+        line2 = "  by SimplStudios  ·  Organize your digital life"
         lines.append(style.cyan("  " + top))
         lines.append(style.cyan("  ║") + style.bold(line1.ljust(inner)) + style.cyan("║"))
         lines.append(style.cyan("  " + mid))
         lines.append(style.cyan("  ║") + style.dim(line2.ljust(inner)) + style.cyan("║"))
         lines.append(style.cyan("  " + bot))
-        lines.append(style.dim("  Free & open-source · Linux / macOS / Windows · `dysfunc help`"))
+        lines.append(style.dim("  Free & open-source · Linux / macOS / Windows"))
     else:
         inner = max(32, min(52, width - 6))
         top = "╔" + ("═" * inner) + "╗"
         bot = "╚" + ("═" * inner) + "╝"
         lines.append(style.cyan("  " + top))
-        l1 = f" Welcome to DysFunction! v{version}"[:inner].ljust(inner)
-        l2 = " Organize your digital life · dysfunc"[:inner].ljust(inner)
+        l1 = f" Welcome to DysFunction · v{version}"[:inner].ljust(inner)
+        l2 = " Organize your digital life"[:inner].ljust(inner)
         lines.append(style.cyan("  ║") + style.bold(l1) + style.cyan("║"))
         lines.append(style.cyan("  ║") + style.dim(l2) + style.cyan("║"))
         lines.append(style.cyan("  " + bot))
-        lines.append(style.dim(f"  by SimplStudios · {os_label} · `dysfunc help`"))
+        lines.append(style.dim(f"  by SimplStudios · {os_label}"))
 
     return "\n".join(lines)
 
@@ -152,7 +152,7 @@ def render_goodbye(style: Style, message: str = "Have a wonderful day!") -> str:
         style.bright_green(BYE_ART),
         "",
         f"  {style.bright_green(message)}",
-        f"  {style.dim('Thanks for using DysFunction by SimplStudios.')}",
+        f"  {style.dim('Thanks for using DysFunction.')}",
         "",
     ]
     return "\n".join(lines)

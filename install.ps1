@@ -38,8 +38,8 @@ Write-Host @"
         |___/
 
   ╔════════════════════════════════════════════════════════╗
-  ║  Welcome to DysFunction! · v3.5.8                      ║
-  ║  by SimplStudios · Organize your digital life · dysfunc║
+  ║  Welcome to DysFunction  ·  v3.5.9                     ║
+  ║  by SimplStudios  ·  Organize your digital life        ║
   ╚════════════════════════════════════════════════════════╝
 "@
 
@@ -125,7 +125,7 @@ try {
     Write-Host "    dysfunc" -ForegroundColor Cyan
     Write-Host "    dysfunc ai" -ForegroundColor Cyan
     Write-Host "    dysfunc help" -ForegroundColor Cyan
-    Write-Host "`n  Have a wonderful day!`n"
+    Write-Host "`n  You're all set — run dysfunc whenever you're ready.`n"
 } finally {
     if ($tmpDir -and (Test-Path $tmpDir)) {
         Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue

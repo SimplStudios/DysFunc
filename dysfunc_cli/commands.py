@@ -159,7 +159,7 @@ COMMAND_HELP_TOPICS: dict[str, tuple[str, list[str], list[str]]] = {
         ["Flags: -y/--yes, --dry-run"],
     ),
     "undo": (
-        "LIFO rollback of creates, edits, metadata, renames, moves & quarantines.",
+        "Undo the last run (creates, edits, metadata, renames, moves & quarantines).",
         ["dysfunc undo [path] [--dry-run] [-y]"],
         [
             "Reads `.dysfunc-undo.json` and writes `.dysfunc-redo.json` with prev/new sizes.",
@@ -247,8 +247,8 @@ def render_help(style: Style, topic: str | None = None) -> str:
 
     lines = [
         "",
-        f"  {style.bright_cyan(style.bold('DysFunction'))} {style.dim(f'v{__version__} by SimplStudios — free, open-source file organizer & Claude Code alternative')}",
-        f"  {style.dim('Linux · macOS · Windows  ·  CLI command: dysfunc')}",
+        f"  {style.bright_cyan(style.bold('DysFunction'))} {style.dim(f'v{__version__} · Organize your digital life · by SimplStudios')}",
+        f"  {style.dim('Free & open-source · Linux / macOS / Windows')}",
         f"  {style.dim('─' * 68)}",
         "",
         f"  {style.bold('Modes & Setup')}",
@@ -277,7 +277,7 @@ def render_help(style: Style, topic: str | None = None) -> str:
         f"    {style.cyan('dysfunc find')}           Fast metadata search (glob, ext, size, age, type)",
         f"    {style.cyan('dysfunc info <path>')}    Inode, permissions, magic header, SHA-256 & ID3 tags",
         f"    {style.cyan('dysfunc jobs')}           View recent undo/redo receipts & retention timers",
-        f"    {style.cyan('dysfunc undo [path]')}    LIFO rollback (.dysfunc-undo.json → writes redo)",
+        f"    {style.cyan('dysfunc undo [path]')}    Undo the last run (.dysfunc-undo.json → writes redo)",
         f"    {style.cyan('dysfunc redo [path]')}    Re-apply undone run (.dysfunc-redo.json)",
         f"    {style.cyan('dysfunc help <cmd>')}     Detailed examples for any command",
         "",

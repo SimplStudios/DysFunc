@@ -1,6 +1,6 @@
-"""DysFunction — Free, open-source file organizer by SimplStudios (command: dysfunc)."""
+"""DysFunction — Organize your digital life. Free and open-source by SimplStudios."""
 
-__version__ = "3.5.8"
+__version__ = "3.5.9"
 __app_name__ = "DysFunction"
 __cli_name__ = "dysfunc"
 __author__ = "SimplStudios"

@@ -147,23 +147,27 @@ def perform_update(style: Style) -> tuple[bool, str]:
     return True, "Updated cleanly! Re-run `dysfunc` to use the latest version."
 
 
-def maybe_auto_update_on_start(cfg: DysFuncConfig, style: Style) -> None:
-    """Quick, silent background-safe check on startup; auto-updates if enabled."""
+def maybe_auto_update_on_start(cfg: DysFuncConfig, style: Style) -> bool:
+    """
+    Quick update check on launch; auto-updates if enabled.
+    Returns True if a new version was just installed (caller should exit so
+    Python doesn't mix stale in-memory modules with freshly written files).
+    """
     if not cfg.check_updates:
-        return
-    # Allow tests / offline users to disable via env var
+        return False
     if os.environ.get("DYSFUNC_NO_UPDATE_CHECK"):
-        return
+        return False
     res = check_for_update(cfg, force=False, timeout=2.0)
     if not res.update_available:
-        return
-    print(f"\n  {style.bright_yellow('↑ Update available:')} DysFunction v{res.current_version} → {style.bright_green(f'v{res.latest_version}')}")
+        return False
+    print(f"\n  {style.bright_yellow('Update available:')} v{res.current_version} → {style.bright_green(f'v{res.latest_version}')}")
     if cfg.auto_update:
-        print(f"  {style.dim('Auto-updating from github.com/SimplStudios/DysFunc...')}")
+        print(f"  {style.dim('Grabbing the latest version from GitHub...')}")
         ok, msg = perform_update(style)
         if ok:
             print(f"  {style.bright_green('✓')} {msg}\n")
-        else:
-            print(f"  {style.yellow('!')} {msg} (Run `dysfunc update` manually later.)\n")
-    else:
-        print(f"  {style.dim('Run `dysfunc update` to install the latest release.')}\n")
+            return True
+        print(f"  {style.yellow('!')} {msg} You can try `dysfunc update` later.\n")
+        return False
+    print(f"  {style.dim('Run `dysfunc update` whenever you want to update.')}\n")
+    return False

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dysfunction"
-version = "3.5.8"
-description = "DysFunction by SimplStudios — free, open-source cross-platform file organizer and alternative to Claude Code / Claude Cowork (CLI command: dysfunc)."
+version = "3.5.9"
+description = "DysFunction — Organize your digital life. Free, open-source file organizer by SimplStudios."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.8"

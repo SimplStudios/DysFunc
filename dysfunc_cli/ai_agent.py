@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import __app_name__, __cli_name__, __version__
+from . import __app_name__, __version__
 from .ai_providers import (
     AIResponse,
     HttpGetFn,
@@ -94,8 +94,8 @@ def build_system_prompt(cfg: DysFuncConfig, cwd: Path) -> str:
              f"- inspect_site(url=..., max_chars=8000) — read & summarize a specific webpage cleanly.\n"
     )
     return (
-        f"You are {__app_name__} AI (v{__version__}), built by SimplStudios — a free, open-source file organizer and "
-        f"alternative to Claude Code / Claude Cowork (CLI command: `{__cli_name__}`).\n"
+        f"You are {__app_name__} AI (v{__version__}), made by SimplStudios — a free, open-source file organizer and "
+        f"alternative to Claude Code / Claude Cowork.\n"
         f"Voice: talk like a sharp, genuine friend — natural contractions, concise and real. "
         f"Skip stiff filler ('Certainly!', 'I would be happy to assist', 'As an AI', 'Let me know if you need anything else!'). "
         f"When the user is hyped or celebrating a win, match their excitement naturally! When they're chill or focused, keep your energy calm and crisp.\n\n"

@@ -4,6 +4,18 @@ All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open
 
 ---
 
+## v3.5.9 — 2026-12-20
+**Fixed Mid-Session Auto-Update `ImportError`, Cleaner Startup Banner, and Natural Copy.**
+
+### Fixed
+- **Fixed `ImportError: cannot import name '__cli_name__' from 'dysfunc_cli'` after auto-updating**: `maybe_auto_update_on_start()` now returns `True` when it writes a new version to disk, and `cli.py` exits cleanly immediately instead of continuing into lazy imports (`ai_agent`) against stale in-memory `sys.modules`.
+- **Removed unused `__cli_name__` import from `ai_agent.py`** and verified all 28 modules import cleanly with resolved relative imports.
+
+### Changed
+- **Cleaner title & caption**: removed redundant `dysfunc` labels from the ASCII startup box, compact box, help header, and installer banners — caption is now simply **`Organize your digital life`**.
+- **Goodbye message only on actual exit**: removed `"Have a wonderful day!"` from `install.sh` and `install.ps1` so it only shows when exiting after finishing a command or session.
+- **More natural, less robotic copy**: replaced `euid=0`, `LIFO rollback`, `Clean exit (status 0)`, `non-destructive preview; zero writes`, and `SIGINT` jargon with friendly, plain-English wording.
+
 ## v3.5.8 — 2026-12-20
 **Disclaimer-Free AI Context, Readable Changelog/Docs, and "Project Files" Framing.**
 

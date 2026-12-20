@@ -165,8 +165,8 @@ cat <<'EOF'
         |___/
 
   ╔════════════════════════════════════════════════════════╗
-  ║  Welcome to DysFunction! · v3.5.8                      ║
-  ║  by SimplStudios · Organize your digital life · dysfunc║
+  ║  Welcome to DysFunction  ·  v3.5.9                     ║
+  ║  by SimplStudios  ·  Organize your digital life        ║
   ╚════════════════════════════════════════════════════════╝
 EOF
 
@@ -347,5 +347,5 @@ case ":${PATH}:" in
 esac
 
 echo ""
-echo "  Have a wonderful day!"
+echo "  You're all set — run \`dysfunc\` whenever you're ready."
 echo ""

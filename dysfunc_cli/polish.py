@@ -265,7 +265,7 @@ def write_summary_report(
         "",
         "Tip: Run `dysfunc undo` inside this folder (or pass --path) if you ever want to roll back moves/renames/quarantined items.",
         "",
-        "Have a wonderful day! — DysFunc",
+        "Have a wonderful day! — DysFunction",
         "",
     ])
     try:

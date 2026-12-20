@@ -1,6 +1,6 @@
-# DysFunction (`dysfunc`)
+# DysFunction
 
-**v3.5.8** · Made by **SimplStudios** · Free, open-source file organizer & alternative to Claude Code / Claude Cowork.
+**v3.5.9** · Organize your digital life · Made by **SimplStudios**
 
 Zero external pip dependencies (pure Python 3.8+ stdlib). Built and optimized for **Linux, macOS, and Windows**.
 The official app name is **DysFunction**, and the terminal command stays short and snappy: **`dysfunc`**.
@@ -33,8 +33,10 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## What's New in v3.5.8
-- **AI Stays Warm, Natural & Focused** — legal/disclaimer files (`PRIVACY_AND_DISCLAIMER.md`, privacy notices, etc.) are **excluded from AI context** (`read_docs`, `read_file`, `search_text`) so the AI never breaks character or turns cold/preachy.
+## What's New in v3.5.9
+- **Fixed mid-session auto-update crash (`ImportError: __cli_name__`)** — when auto-update installs new files on launch, `dysfunc` now exits cleanly right away instead of mixing old in-memory modules with freshly written files on disk.
+- **Cleaner startup banner & natural copy** — removed redundant `dysfunc` labels from the title/caption box (caption is now simply **`Organize your digital life`**), removed `"Have a wonderful day!"` from the installer (saved strictly for exiting after a command finishes), and replaced robotic status messages with casual, clear wording.
+- **AI Stays Warm & Focused** *(from v3.5.8)* — legal/disclaimer files remain excluded from AI context while `tutorial`, `changelog`, filtered `readme`, `ai_guide`, and `custom_providers` are readable via `read_docs`.
 - **AI Can Read Your Docs & Project Files** — `read_docs` now includes `changelog` and filtered `readme` alongside `tutorial`, `ai_guide`, and `custom_providers`. `MEMORY.md`, `PREFERENCES.md`, skills, docs, and built-in tools are now cleanly framed as the AI's **project files**.
 - **Customizable `dysfunc go` Command Chains** *(from v3.5.7)*:
   - Compose fast one-sweep commands starting with `go` using short tokens, explicit files, globs, and modifiers:

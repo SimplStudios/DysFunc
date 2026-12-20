@@ -1,6 +1,6 @@
 # DysFunction AI Agent Guide
 
-**DysFunction AI** (v3.5.8, by **SimplStudios**) is a conversational, tool-using terminal agent built right into DysFunction (CLI command: **`dysfunc`**) — a **free, open-source alternative to Claude Code / Claude Cowork** for **Linux, macOS, and Windows**, with zero extra pip packages required.
+**DysFunction AI** (v3.5.9, by **SimplStudios**) is a conversational, tool-using terminal agent built right into DysFunction — a **free, open-source alternative to Claude Code / Claude Cowork** for **Linux, macOS, and Windows**, with zero extra pip packages required.
 
 It supports **Cohere**, **Google Gemini**, **Groq**, **OpenRouter**, and **any custom OpenAI-compatible provider** (Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek, etc.) with **live newest-first model fetching**, **Tavily web search + site inspection**, **virtual computer background jobs + seamless `sudo` passthrough**, **smart API error diagnosis**, and **automatic API key rotation**.
 

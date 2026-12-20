@@ -578,18 +578,18 @@ def _run_phase_aftercare(
 
 
 def _handle_undo(target: Path, style: Style, dry_run: bool) -> int:
-    if not dry_run and not confirm(f"LIFO rollback last DysFunction run in {target}?", style, default=False):
-        print(f"  {style.dim('Cancelled.')}")
+    if not dry_run and not confirm(f"Undo the last DysFunction run in {target}?", style, default=False):
+        print(f"  {style.dim('No worries, cancelled.')}")
         return 0
     res = rollback_last_run(target, dry_run=dry_run)
     if not res.manifest_found:
-        print(f"  {style.yellow('!')} No .dysfunc-undo.json found in {target}.")
+        print(f"  {style.yellow('!')} Couldn't find a .dysfunc-undo.json file in {target}.")
         return 1
     verb = "Would restore" if dry_run else "Restored"
     print(f"  {style.bright_green('✓')} {verb} {res.restored} item(s) ({res.skipped} skipped).")
     for err in res.errors[:5]:
         print(f"  {style.yellow('!')} {err}")
-    print(render_goodbye(style, "Rollback complete — have a wonderful day!"))
+    print(render_goodbye(style, "All rolled back — have a wonderful day!"))
     return 0
 
 
@@ -644,13 +644,14 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config()
         print(render_welcome(style, version=__version__))
         if is_root():
-            elev_msg = "Elevated Administrator access active." if is_windows() else "euid=0 (sudo): elevated access active for mountpoints & protected dirs."
+            elev_msg = "Running as Administrator." if is_windows() else "Running with sudo (full access for external drives and protected folders)."
             print(f"  {style.dim(elev_msg)}")
         if args.dry_run:
-            print(f"  {style.bright_yellow('DRY-RUN MODE:')} {style.dim('non-destructive preview; zero writes.')}")
+            print(f"  {style.bright_yellow('Dry run:')} {style.dim('just previewing — nothing will be changed.')}")
 
-        # Auto-check (and auto-update if enabled) unless disabled via settings/env
-        maybe_auto_update_on_start(cfg, style)
+        # Auto-check (and auto-update if enabled); exit cleanly if files were replaced on disk
+        if maybe_auto_update_on_start(cfg, style):
+            return 0
 
         if args.undo:
             target = Path(os.path.expanduser(args.path)) if args.path else Path.cwd()
@@ -676,7 +677,7 @@ def main(argv: list[str] | None = None) -> int:
                 hint="↑/↓ choose mode · Enter continue · q exit",
             )
             if launch is None or launch.key == "exit":
-                print(render_goodbye(style, "Clean exit — have a wonderful day!"))
+                print(render_goodbye(style, "Catch you later — have a wonderful day!"))
                 return 0
             if launch.key == "ai":
                 from .ai_agent import run_ai_session
@@ -701,23 +702,23 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             root = candidate.resolve()
             print(f"\n  {style.cyan('Target:')} {style.bold(str(root))}")
-            if not confirm("Confirm target directory?", style, default=True):
-                print(render_goodbye(style, "Aborted — have a wonderful day!"))
+            if not confirm("Work in this folder?", style, default=True):
+                print(render_goodbye(style, "No worries, cancelled — have a wonderful day!"))
                 return 0
         else:
-            print(render_step_progress(style, 1, 4, "PICK A FOLDER", "Choose a folder or drive to organize safely"))
+            print(render_step_progress(style, 1, 4, "PICK A FOLDER", "Choose a folder or drive to clean up"))
             root = _choose_target(style)
             if root is None:
-                print(render_goodbye(style, "Clean exit — have a wonderful day!"))
+                print(render_goodbye(style, "Catch you later — have a wonderful day!"))
                 return 0
 
-        print(render_step_progress(style, 2, 4, "FOLDER OVERVIEW", "Quick health scan — nothing has been modified"))
-        with Spinner("Indexing folder metadata...", style=style):
+        print(render_step_progress(style, 2, 4, "FOLDER OVERVIEW", "Quick look — nothing's been touched yet"))
+        with Spinner("Taking a quick look...", style=style):
             index = fast_scan(root, include_hidden=False)
         profile_key = _print_scan_overview(index, style)
 
         if not index.files and not index.folders:
-            print(f"\n  {style.dim('Directory is empty — nothing to process.')}")
+            print(f"\n  {style.dim('That folder is empty — nothing to do here.')}")
             print(render_goodbye(style, "All clear — have a wonderful day!"))
             return 0
 
@@ -738,7 +739,7 @@ def main(argv: list[str] | None = None) -> int:
                 style,
             )
             if action is None or action.key == "exit":
-                print(render_goodbye(style, "Clean exit — have a wonderful day!"))
+                print(render_goodbye(style, "Catch you later — have a wonderful day!"))
                 return 0
             if action.key == "go_custom":
                 rc = _prompt_go_interactive(style, root, dry_run=args.dry_run)
@@ -786,10 +787,10 @@ def main(argv: list[str] | None = None) -> int:
         sum_rows.append(("More commands", f"{prog} help"))
         print(render_info_box(style, "Session Summary", sum_rows, accent="bright_green"))
 
-        print(render_goodbye(style, "All operations finished — have a wonderful day!"))
+        print(render_goodbye(style, "All done — have a wonderful day!"))
         return 0
 
     except KeyboardInterrupt:
-        print(f"\n\n  {style.yellow('SIGINT:')} Interrupted safely — no partial writes left pending.")
-        print(render_goodbye(style, "Exited cleanly — have a wonderful day!"))
+        print(f"\n\n  {style.yellow('Stopped:')} Cancelled right away — no half-finished changes left behind.")
+        print(render_goodbye(style, "Catch you later — have a wonderful day!"))
         return 130

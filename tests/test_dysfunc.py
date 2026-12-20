@@ -124,10 +124,13 @@ class DysFuncTests(unittest.TestCase):
     def test_ascii_banner_and_goodbye(self) -> None:
         style = Style(enabled=False)
         welcome = render_welcome(style)
-        self.assertIn("Welcome to DysFunction!", welcome)
+        self.assertIn("Welcome to DysFunction", welcome)
         self.assertIn("Organize your digital life", welcome)
+        import re as _re
+        self.assertIsNone(_re.search(r"\bdysfunc\b", welcome, _re.I))
         bye = render_goodbye(style)
         self.assertIn("wonderful day", bye)
+        self.assertNotIn("status 0", bye.lower())
 
     def test_utils_sorting_and_sanitizing(self) -> None:
         names = ["10 - Ten", "2 - Two", "1 - One", "20 - Twenty"]
@@ -868,7 +871,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("3.5.8", buf_v.getvalue())
+            self.assertIn("3.5.9", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1969,7 +1972,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.web_search import inspect_site, provider_has_native_search, tavily_search
 
         # 1. Version, brand, CLI command name, CHANGELOG.md & install.ps1
-        self.assertEqual(__version__, "3.5.8")
+        self.assertEqual(__version__, "3.5.9")
         self.assertEqual(__app_name__, "DysFunction")
         self.assertEqual(__cli_name__, "dysfunc")
         self.assertEqual(__author__, "SimplStudios")
@@ -1988,9 +1991,11 @@ class DysFuncTests(unittest.TestCase):
         banner = render_welcome(Style(enabled=False))
         self.assertIn("╔", banner)
         self.assertIn("╚", banner)
-        self.assertIn("Welcome to DysFunction!", banner)
+        self.assertIn("Welcome to DysFunction", banner)
         self.assertIn("by SimplStudios", banner)
-        self.assertIn("dysfunc", banner)
+        self.assertIn("Organize your digital life", banner)
+        import re as _re
+        self.assertIsNone(_re.search(r"\bdysfunc\b", banner, _re.I))
 
         # 4. Emoji/Unicode display width & word-safe wrapping (never chops mid-word!)
         self.assertEqual(display_width("a🚀b"), 4)
@@ -2185,7 +2190,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.utils import sanitize_filename
 
         # 1. Version bump, removed sweep/ytdlp/dl commands, docs & trust notice
-        self.assertEqual(__version__, "3.5.8")
+        self.assertEqual(__version__, "3.5.9")
         self.assertIn("go", SUBCOMMANDS)
         self.assertNotIn("sweep", SUBCOMMANDS)
         self.assertNotIn("ytdlp", SUBCOMMANDS)
@@ -2307,7 +2312,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
         from dysfunc_cli.memory import format_memory_context
 
-        self.assertEqual(__version__, "3.5.8")
+        self.assertEqual(__version__, "3.5.9")
         cfg = DysFuncConfig(
             default_workspace=str(self.tmp),
             permissions=AIPermissions(open=True, read=True, write=True, admin=False),
@@ -2323,11 +2328,11 @@ class DysFuncTests(unittest.TestCase):
         # 2. AI can read changelog & tutorial
         r_cl, _ = execute_tool("read_docs", {"doc": "changelog", "max_lines": 40}, cfg)
         self.assertTrue(r_cl["ok"], r_cl)
-        self.assertIn("v3.5.8", r_cl["content"])
+        self.assertIn("v3.5.9", r_cl["content"])
 
         r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "max_lines": 20}, cfg)
         self.assertTrue(r_tut["ok"], r_tut)
-        self.assertIn("3.5.8", r_tut["content"])
+        self.assertIn("3.5.9", r_tut["content"])
 
         # 3. AI reading README gets disclaimer/trust footer stripped
         r_rm, _ = execute_tool("read_docs", {"doc": "readme", "max_lines": 200}, cfg)
@@ -2376,6 +2381,47 @@ class DysFuncTests(unittest.TestCase):
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
             else:
                 os.environ["DYSFUNC_CONFIG_DIR"] = old_env
+
+    def test_v359_auto_update_exit_clean_banner_and_imports(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from dysfunc_cli.ascii_art import Style, render_welcome
+        from dysfunc_cli.config import DysFuncConfig
+        from dysfunc_cli.updater import UpdateCheckResult, maybe_auto_update_on_start
+
+        # 1. Auto-update returns True so cli.py exits instead of importing stale/new mixed modules
+        cfg = DysFuncConfig(check_updates=True, auto_update=True)
+        old_flag = os.environ.pop("DYSFUNC_NO_UPDATE_CHECK", None)
+        try:
+            with patch(
+                "dysfunc_cli.updater.check_for_update",
+                return_value=UpdateCheckResult(checked=True, current_version="3.5.8", latest_version="3.5.9", update_available=True),
+            ), patch(
+                "dysfunc_cli.updater.perform_update",
+                return_value=(True, "Updated cleanly! Re-run `dysfunc` to use the latest version."),
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    updated = maybe_auto_update_on_start(cfg, Style(enabled=False))
+                self.assertTrue(updated)
+                self.assertIn("Updated cleanly", buf.getvalue())
+        finally:
+            if old_flag is not None:
+                os.environ["DYSFUNC_NO_UPDATE_CHECK"] = old_flag
+
+        # 2. Banner contains DysFunction + exact caption, never redundant 'dysfunc'
+        banner = render_welcome(Style(enabled=False))
+        self.assertIn("Welcome to DysFunction", banner)
+        self.assertIn("Organize your digital life", banner)
+        import re as _re
+        self.assertIsNone(_re.search(r"\bdysfunc\b", banner, _re.I))
+
+        # 3. Installers do NOT say 'Have a wonderful day!' on install
+        root_pkg = Path(__file__).resolve().parent.parent
+        self.assertNotIn("wonderful day", (root_pkg / "install.sh").read_text(encoding="utf-8").lower())
+        self.assertNotIn("wonderful day", (root_pkg / "install.ps1").read_text(encoding="utf-8").lower())
 
 
 if __name__ == "__main__":
