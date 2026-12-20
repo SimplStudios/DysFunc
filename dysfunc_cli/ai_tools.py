@@ -37,7 +37,7 @@ from .organizer import (
     plan_sort_by_type,
 )
 from .platform_check import get_real_user_info, is_macos, is_protected_path, is_windows
-from .virtual_shell import GLOBAL_JOB_MANAGER, shape_output
+from .virtual_shell import GLOBAL_JOB_MANAGER, _ANSI_RE, shape_output
 from .web_search import inspect_site as web_inspect_site
 from .web_search import tavily_search
 from .polish import (
@@ -2533,8 +2533,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 if save_file is not None:
                     save_file.parent.mkdir(parents=True, exist_ok=True)
                     content_to_save = raw_out + (f"\n--- STDERR ---\n{raw_err}" if raw_err else "")
-                    ansi_re = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-                    save_file.write_text(ansi_re.sub("", content_to_save) if strip_ansi else content_to_save, encoding="utf-8")
+                    save_file.write_text(_ANSI_RE.sub("", content_to_save) if strip_ansi else content_to_save, encoding="utf-8")
                     saved_path = str(save_file)
                 out_txt, out_lines, out_trunc = shape_output(
                     raw_out, strip_ansi=strip_ansi, grep_pat=grep_pat,

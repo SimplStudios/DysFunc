@@ -62,13 +62,25 @@ def ensure_default_docs() -> tuple[Path, Path]:
     return mem_p, pref_p
 
 
+_DOC_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
 def read_doc(path: Path, fallback: str = "") -> str:
-    if not path.exists():
-        return fallback
+    key = str(path)
     try:
-        return path.read_text(encoding="utf-8", errors="ignore").strip()
+        st = path.stat()
+    except OSError:
+        _DOC_CACHE.pop(key, None)
+        return fallback
+    cached = _DOC_CACHE.get(key)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore").strip()
     except OSError:
         return fallback
+    _DOC_CACHE[key] = (st.st_mtime_ns, st.st_size, text)
+    return text
 
 
 def update_doc(path: Path, content: str, mode: str = "append") -> tuple[int, int]:
@@ -88,6 +100,7 @@ def update_doc(path: Path, content: str, mode: str = "append") -> tuple[int, int
             sep = "\n" if clean.startswith("-") else "\n\n"
             updated = f"{existing}{sep}{clean}\n"
     _write_doc(path, updated)
+    _DOC_CACHE.pop(str(path), None)
     return prev_bytes, len(updated.encode("utf-8"))
 
 

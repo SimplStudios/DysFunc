@@ -871,7 +871,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("3.5.9", buf_v.getvalue())
+            self.assertIn("3.6.9", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1972,7 +1972,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.web_search import inspect_site, provider_has_native_search, tavily_search
 
         # 1. Version, brand, CLI command name, CHANGELOG.md & install.ps1
-        self.assertEqual(__version__, "3.5.9")
+        self.assertEqual(__version__, "3.6.9")
         self.assertEqual(__app_name__, "DysFunction")
         self.assertEqual(__cli_name__, "dysfunc")
         self.assertEqual(__author__, "SimplStudios")
@@ -2190,7 +2190,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.utils import sanitize_filename
 
         # 1. Version bump, removed sweep/ytdlp/dl commands, docs & trust notice
-        self.assertEqual(__version__, "3.5.9")
+        self.assertEqual(__version__, "3.6.9")
         self.assertIn("go", SUBCOMMANDS)
         self.assertNotIn("sweep", SUBCOMMANDS)
         self.assertNotIn("ytdlp", SUBCOMMANDS)
@@ -2312,7 +2312,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
         from dysfunc_cli.memory import format_memory_context
 
-        self.assertEqual(__version__, "3.5.9")
+        self.assertEqual(__version__, "3.6.9")
         cfg = DysFuncConfig(
             default_workspace=str(self.tmp),
             permissions=AIPermissions(open=True, read=True, write=True, admin=False),
@@ -2328,11 +2328,11 @@ class DysFuncTests(unittest.TestCase):
         # 2. AI can read changelog & tutorial
         r_cl, _ = execute_tool("read_docs", {"doc": "changelog", "max_lines": 40}, cfg)
         self.assertTrue(r_cl["ok"], r_cl)
-        self.assertIn("v3.5.9", r_cl["content"])
+        self.assertIn("v3.6.9", r_cl["content"])
 
         r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "max_lines": 20}, cfg)
         self.assertTrue(r_tut["ok"], r_tut)
-        self.assertIn("3.5.9", r_tut["content"])
+        self.assertIn("3.6.9", r_tut["content"])
 
         # 3. AI reading README gets disclaimer/trust footer stripped
         r_rm, _ = execute_tool("read_docs", {"doc": "readme", "max_lines": 200}, cfg)
@@ -2397,7 +2397,7 @@ class DysFuncTests(unittest.TestCase):
         try:
             with patch(
                 "dysfunc_cli.updater.check_for_update",
-                return_value=UpdateCheckResult(checked=True, current_version="3.5.8", latest_version="3.5.9", update_available=True),
+                return_value=UpdateCheckResult(checked=True, current_version="3.5.9", latest_version="3.6.9", update_available=True),
             ), patch(
                 "dysfunc_cli.updater.perform_update",
                 return_value=(True, "Updated cleanly! Re-run `dysfunc` to use the latest version."),
@@ -2422,6 +2422,306 @@ class DysFuncTests(unittest.TestCase):
         root_pkg = Path(__file__).resolve().parent.parent
         self.assertNotIn("wonderful day", (root_pkg / "install.sh").read_text(encoding="utf-8").lower())
         self.assertNotIn("wonderful day", (root_pkg / "install.ps1").read_text(encoding="utf-8").lower())
+
+    def test_v369_cloudflare_workers_ai_and_end_convo(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from dysfunc_cli import __version__
+        from dysfunc_cli.ai_agent import run_ai_session
+        from dysfunc_cli.ai_providers import (
+            ProviderError,
+            call_cloudflare,
+            fetch_models,
+            format_error_diagnosis,
+        )
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.config import (
+            BUILTIN_PROVIDERS,
+            DEFAULT_PROVIDER_ORDER,
+            DysFuncConfig,
+            load_config,
+            save_config,
+        )
+
+        # 1. Version & registry check
+        self.assertEqual(__version__, "3.6.9")
+        self.assertIn("cloudflare", BUILTIN_PROVIDERS)
+        self.assertIn("cloudflare", DEFAULT_PROVIDER_ORDER)
+        self.assertEqual(BUILTIN_PROVIDERS["cloudflare"]["env_key"], "CLOUDFLARE_API_TOKEN")
+        self.assertEqual(BUILTIN_PROVIDERS["cloudflare"]["dialect"], "openai")
+
+        # 2. auto_save_active_key persists Cloudflare multi-token rotation, Account ID, Gateway ID, AND Tavily key
+        old_env = {
+            k: os.environ.get(k)
+            for k in ("DYSFUNC_CONFIG_DIR", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID", "TAVILY_API_KEY")
+        }
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(self.tmp / "cfg_cf")
+        os.environ["CLOUDFLARE_API_TOKEN"] = "cf_tok_1, cf_tok_2"
+        os.environ["CLOUDFLARE_ACCOUNT_ID"] = "acct_123456"
+        os.environ["CLOUDFLARE_GATEWAY_ID"] = "my-gw"
+        os.environ["TAVILY_API_KEY"] = "tvly_saved_key"
+        try:
+            cfg = DysFuncConfig(provider="cloudflare")
+            self.assertTrue(cfg.auto_save_active_key())
+            reloaded = load_config()
+            self.assertEqual(reloaded.keys_for("cloudflare"), ["cf_tok_1", "cf_tok_2"])
+            self.assertEqual(reloaded.active_cloudflare_account_id(), "acct_123456")
+            self.assertEqual(reloaded.active_cloudflare_gateway_id(), "my-gw")
+            self.assertEqual(reloaded.active_tavily_key(), "tvly_saved_key")
+
+            # Rotate token works cleanly
+            rot = reloaded.rotate_api_key("cloudflare")
+            self.assertIsNotNone(rot)
+            self.assertEqual(rot[0], "cf_tok_2")
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+        # 3. Missing Account ID gives crisp friendly diagnosis
+        with self.assertRaises(ProviderError) as cm_m:
+            fetch_models("cloudflare", api_key="cf_tok_1", account_id="")
+        self.assertEqual(cm_m.exception.category, "missing_account_id")
+        title, cause, sug = format_error_diagnosis(cm_m.exception)
+        self.assertIn("ACCOUNT ID", title)
+        self.assertIn("Account ID", cause)
+        self.assertIn("/cloudflare", sug)
+
+        # 4. Live model fetching parses Cloudflare result list, attaches headers & sorts newer models first
+        seen_get: dict[str, object] = {}
+
+        def fake_get(url: str, headers: dict[str, str], timeout: float) -> dict[str, object]:
+            seen_get["url"] = url
+            seen_get["headers"] = dict(headers)
+            return {
+                "success": True,
+                "result": [
+                    {
+                        "name": "@cf/meta/llama-3.1-8b-instruct",
+                        "description": "Fast Llama 3.1 model",
+                        "properties": [{"property_id": "context_window", "value": "131072"}],
+                    },
+                    {
+                        "name": "@cf/google/gemma-4-26b-a4b-it",
+                        "description": "Gemma 4 instruction model",
+                        "properties": [
+                            {"property_id": "context_window", "value": "262144"},
+                            {"property_id": "function_calling", "value": "true"},
+                        ],
+                    },
+                ],
+            }
+
+        models = fetch_models(
+            "cloudflare",
+            api_key="cf_tok_1",
+            account_id="acct 99",
+            gateway_id="gw-prod",
+            http_get=fake_get,
+        )
+        self.assertIn("/accounts/acct%2099/ai/models/search?task=Text%20Generation&per_page=100", str(seen_get["url"]))
+        self.assertEqual(seen_get["headers"]["Authorization"], "Bearer cf_tok_1")
+        self.assertEqual(seen_get["headers"]["cf-aig-gateway-id"], "gw-prod")
+        self.assertEqual(models[0][0], "@cf/google/gemma-4-26b-a4b-it")
+        self.assertIn("tools", models[0][1])
+        self.assertIn("262k ctx", models[0][1])
+        self.assertEqual(models[1][0], "@cf/meta/llama-3.1-8b-instruct")
+
+        # Unsuccessful Cloudflare JSON raises ProviderError
+        with self.assertRaises(ProviderError):
+            fetch_models(
+                "cloudflare",
+                api_key="cf_tok_1",
+                account_id="acct_1",
+                http_get=lambda u, h, t: {"success": False, "errors": [{"message": "Invalid token"}]},
+            )
+
+        # 5. call_cloudflare hits OpenAI-compat endpoint, toggles cf-aig-gateway-id properly & checks Account ID
+        with self.assertRaises(ProviderError) as cm_c:
+            call_cloudflare("cf_tok_1", "@cf/meta/llama-3.1-8b-instruct", [{"role": "user", "content": "hi"}], account_id="")
+        self.assertEqual(cm_c.exception.category, "missing_account_id")
+
+        seen_posts: list[tuple[str, dict[str, str], dict[str, object]]] = []
+
+        def fake_post(url: str, headers: dict[str, str], payload: dict[str, object], timeout: float) -> dict[str, object]:
+            seen_posts.append((url, dict(headers), dict(payload)))
+            return {"choices": [{"message": {"content": "hello from workers ai"}}]}
+
+        r1 = call_cloudflare(
+            "cf_tok_1",
+            "@cf/meta/llama-3.1-8b-instruct",
+            [{"role": "user", "content": "yo"}],
+            account_id="acct_abc",
+            gateway_id="edge-gw",
+            http_post=fake_post,
+        )
+        self.assertEqual(r1.text, "hello from workers ai")
+        self.assertEqual(seen_posts[0][0], "https://api.cloudflare.com/client/v4/accounts/acct_abc/ai/v1/chat/completions")
+        self.assertEqual(seen_posts[0][1]["Authorization"], "Bearer cf_tok_1")
+        self.assertEqual(seen_posts[0][1]["cf-aig-gateway-id"], "edge-gw")
+
+        call_cloudflare(
+            "cf_tok_1",
+            "@cf/google/gemma-4-26b-a4b-it",
+            [{"role": "user", "content": "yo"}],
+            account_id="acct_abc",
+            gateway_id="",
+            http_post=fake_post,
+        )
+        self.assertNotIn("cf-aig-gateway-id", seen_posts[1][1])
+
+        # 6. /end_convo and /end immediately exit AI chat session without confirmation or AI turn
+        old_cfg_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(self.tmp / "cfg_end")
+        try:
+            cf_cfg = DysFuncConfig(
+                provider="cloudflare",
+                api_keys={"cloudflare": ["cf_tok_1"]},
+                models={"cloudflare": "@cf/google/gemma-4-26b-a4b-it"},
+                cloudflare_account_id="acct_abc",
+            )
+            save_config(cf_cfg)
+            for slash_cmd in ("/end_convo", "/end"):
+                buf = io.StringIO()
+                with patch("builtins.input", return_value=slash_cmd), patch(
+                    "dysfunc_cli.ai_agent.confirm", side_effect=AssertionError("should not prompt for confirmation")
+                ), patch(
+                    "dysfunc_cli.ai_agent.run_ai_turn", side_effect=AssertionError("should not call AI")
+                ), redirect_stdout(buf):
+                    rc = run_ai_session(Style(enabled=False), target_path=self.tmp)
+                self.assertEqual(rc, 0)
+                self.assertIn("Have a wonderful day!", buf.getvalue())
+        finally:
+            if old_cfg_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_cfg_env
+
+    def test_ram_efficiency_api_links_and_end_convo_stops_jobs(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from dysfunc_cli.ai_agent import run_ai_session
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.config import (
+            BUILTIN_PROVIDERS,
+            DEFAULT_PROVIDER_ORDER,
+            DysFuncConfig,
+            save_config,
+        )
+        from dysfunc_cli.memory import read_doc, update_doc
+        from dysfunc_cli.virtual_shell import (
+            GLOBAL_JOB_MANAGER,
+            _COMPACT_STDOUT_BYTES,
+            _MAX_STDOUT_BYTES,
+            VirtualJobManager,
+            shape_output,
+        )
+
+        # 1. All built-in providers expose clickable https:// API key links
+        for pid in DEFAULT_PROVIDER_ORDER:
+            hint = str(BUILTIN_PROVIDERS[pid].get("key_hint", ""))
+            self.assertTrue(hint.startswith("https://"), f"{pid} missing https:// key_hint: {hint}")
+
+        # 2. README documents where to get API keys for every provider + Tavily
+        root_pkg = Path(__file__).resolve().parent.parent
+        readme_txt = (root_pkg / "README.md").read_text(encoding="utf-8")
+        for url in (
+            "https://dashboard.cohere.com/api-keys",
+            "https://aistudio.google.com/apikey",
+            "https://console.groq.com/keys",
+            "https://openrouter.ai/keys",
+            "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+            "https://app.tavily.com",
+        ):
+            self.assertIn(url, readme_txt)
+
+        # 3. Silent mtime+size doc cache keeps PREFERENCES.md / MEMORY.md live while avoiding re-reads
+        doc_p = self.tmp / "TEST_PREFS.md"
+        update_doc(doc_p, "rule one", mode="replace")
+        self.assertEqual(read_doc(doc_p), "rule one")
+        update_doc(doc_p, "- rule two", mode="append")
+        self.assertIn("rule two", read_doc(doc_p))
+
+        # 4. RAM-efficient deque job runner: streams full output to save_to_file while bounding RAM & compacting on finish
+        mgr = VirtualJobManager()
+        log_file = self.tmp / "big_stream.log"
+        cmd = "python3 -c \"print('A' * 900 + '\\n', end=''); [print(f'line_{i:04d} ' + 'x'*400) for i in range(1800)]\""
+        res = mgr.start_command(
+            cmd,
+            self.tmp,
+            os.environ.copy(),
+            watch_timeout=15.0,
+            tail_lines=5,
+            save_to_file=log_file,
+            allow_interactive_sudo=False,
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(log_file.exists())
+        saved_size = log_file.stat().st_size
+        self.assertGreater(saved_size, _MAX_STDOUT_BYTES)
+        job = mgr.get(res["job_id"])
+        self.assertIsNotNone(job)
+        self.assertLessEqual(job._stdout_bytes, _COMPACT_STDOUT_BYTES + 2000)
+        self.assertTrue(res["stdout_truncated"])
+        self.assertIn("line_1799", res["stdout"])
+        self.assertGreaterEqual(res["total_stdout_lines"], 1800)
+
+        # Fast tail-only shape_output path
+        shaped, total_ln, trunc = shape_output("\n".join(f"L{i}" for i in range(100)), tail_lines=3)
+        self.assertEqual(shaped, "L97\nL98\nL99")
+        self.assertEqual(total_ln, 100)
+        self.assertTrue(trunc)
+
+        # 5. /end_convo warns and terminates real running background processes (and cancels cleanly if user says no)
+        old_cfg_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(self.tmp / "cfg_end_jobs")
+        try:
+            cfg = DysFuncConfig(
+                provider="cloudflare",
+                api_keys={"cloudflare": ["cf_tok_1"]},
+                models={"cloudflare": "@cf/google/gemma-4-26b-a4b-it"},
+                cloudflare_account_id="acct_abc",
+            )
+            save_config(cfg)
+            bg = GLOBAL_JOB_MANAGER.start_command(
+                "python3 -c \"import time; time.sleep(30)\"",
+                self.tmp,
+                os.environ.copy(),
+                background=True,
+                allow_interactive_sudo=False,
+            )
+            self.assertEqual(bg["status"], "running")
+            self.assertTrue(GLOBAL_JOB_MANAGER.active_jobs())
+
+            # First try /end_convo and cancel -> job must stay alive; then confirm -> job must be stopped
+            inputs = iter(["/end_convo", "/end_convo"])
+            confirms = iter([False, True])
+            buf = io.StringIO()
+            with patch("builtins.input", side_effect=lambda *a, **k: next(inputs)), patch(
+                "dysfunc_cli.ai_agent.confirm", side_effect=lambda *a, **k: next(confirms)
+            ), redirect_stdout(buf):
+                rc = run_ai_session(Style(enabled=False), target_path=self.tmp)
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("will also stop", out)
+            self.assertIn("Stopped 1 running command process(es).", out)
+            self.assertIn("Have a wonderful day!", out)
+            self.assertEqual(GLOBAL_JOB_MANAGER.active_jobs(), [])
+            stopped_job = GLOBAL_JOB_MANAGER.get(bg["job_id"])
+            self.assertIsNotNone(stopped_job)
+            self.assertEqual(stopped_job.status, "stopped")
+        finally:
+            GLOBAL_JOB_MANAGER.terminate_all(timeout=1.0)
+            if old_cfg_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_cfg_env
 
 
 if __name__ == "__main__":

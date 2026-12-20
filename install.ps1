@@ -38,7 +38,7 @@ Write-Host @"
         |___/
 
   ╔════════════════════════════════════════════════════════╗
-  ║  Welcome to DysFunction  ·  v3.5.9                     ║
+  ║  Welcome to DysFunction  ·  v3.6.9                     ║
   ║  by SimplStudios  ·  Organize your digital life        ║
   ╚════════════════════════════════════════════════════════╝
 "@

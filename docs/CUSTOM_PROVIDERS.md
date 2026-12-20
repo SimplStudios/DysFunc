@@ -1,6 +1,6 @@
 # Custom AI Providers Tutorial (`PROVIDERS.md`)
 
-**DysFunction v3.5.9** (by **SimplStudios**) lets you connect **any OpenAI-compatible AI provider** — cloud or 100% local — just by editing a simple Markdown file. No Python coding needed.
+**DysFunction v3.6.9** (by **SimplStudios**) lets you connect **any OpenAI-compatible AI provider** — cloud or 100% local — just by editing a simple Markdown file. No Python coding needed.
 
 Your file lives at:
 

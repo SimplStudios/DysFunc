@@ -1,20 +1,15 @@
 # DysFunction
 
-**v3.5.9** · Organize your digital life · Made by **SimplStudios**
+**v3.6.9** · Organize your digital life · Made by **SimplStudios**
 
-**DysFunction** is a free, and open-source alternative to Claude Code and Cowork!
-
-**DysFunction turns a messy drive into a clean one in minutes.** It hunts down duplicates, corrupted files, and junk, then sorts, renumbers, and renames everything so your files and folders finally behave. 
-
-Prefer to just *tell* it what you want? Plug in any AI provider (Cohere, Gemini, Groq, OpenRouter, or a local Ollama) and let the built-in agent do the work for you. It's like Claude Code, but better.
-
-Every change is backed by one-command **Undo/Redo**, meaning you can undo and redo any changes you made to your file with dysfunc.json (like a personal recycle bin) with zero dependencies, and zero subscriptions, so you can run it on anything without fear of breaking anything. It not only organizes your system, but other systems too! Plug in any drive or device that mounts as a folder: USB sticks, SD cards, MP3 players, external drives. And you can organize your files in a matter of minutes! Take back your digital life with **DysFunction**
+Zero external pip dependencies (pure Python 3.8+ stdlib). Built and optimized for **Linux, macOS, and Windows**.
+The official app name is **DysFunction**, and the terminal command stays short and snappy: **`dysfunc`**.
 
 ---
 
 ## Install
 
-### Linux & macOS
+### Linux & macOS (one-liner)
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.sh | sudo sh
 ```
@@ -38,9 +33,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## What's New in v3.5.9
-- **Fixed mid-session auto-update crash (`ImportError: __cli_name__`)** — when auto-update installs new files on launch, `dysfunc` now exits cleanly right away instead of mixing old in-memory modules with freshly written files on disk.
-- **Cleaner startup banner & natural copy** — removed redundant `dysfunc` labels from the title/caption box (caption is now simply **`Organize your digital life`**), removed `"Have a wonderful day!"` from the installer (saved strictly for exiting after a command finishes), and replaced robotic status messages with casual, clear wording.
+## What's New in v3.6.9
+- **Cloudflare Workers AI Provider** — built-in support with guided setup (`/cloudflare`), live newest-first model fetching (`GET /accounts/{id}/ai/models/search`), OpenAI-compatible chat + tool calling, multi-token rotation (`CLOUDFLARE_API_TOKEN`), Account ID (`CLOUDFLARE_ACCOUNT_ID`), and optional **AI Gateway ID** (`CLOUDFLARE_GATEWAY_ID` → `cf-aig-gateway-id` header). Uses a scoped `Workers AI - Read` + `Edit` token (no Global API Key required!).
+- **Instant `/end_convo` Slash Command** — type `/end_convo` (or `/end`) in AI chat to end the conversation immediately without waiting for the AI or answering a confirmation prompt.
+- **Fixed `tavily_api_key` persistence** — declared `tavily_api_key` on `DysFuncConfig` so saving config preserves your Tavily key cleanly alongside Cloudflare settings.
+- **Previously in v3.5.9**: Fixed mid-session auto-update `ImportError`, cleaned startup banner (`Organize your digital life`), removed `"Have a wonderful day!"` from installers, and made wording more natural.
 - **AI Stays Warm & Focused** *(from v3.5.8)* — legal/disclaimer files remain excluded from AI context while `tutorial`, `changelog`, filtered `readme`, `ai_guide`, and `custom_providers` are readable via `read_docs`.
 - **AI Can Read Your Docs & Project Files** — `read_docs` now includes `changelog` and filtered `readme` alongside `tutorial`, `ai_guide`, and `custom_providers`. `MEMORY.md`, `PREFERENCES.md`, skills, docs, and built-in tools are now cleanly framed as the AI's **project files**.
 - **Customizable `dysfunc go` Command Chains** *(from v3.5.7)*:
@@ -77,8 +74,17 @@ dysfunc update                         # Check & install latest release
 ```
 
 ### AI Providers & Key Rotation
-Built-in: **Cohere**, **Gemini**, **Groq**, **OpenRouter** + any OpenAI-compatible **custom provider** via `PROVIDERS.md` (Ollama, LM Studio, vLLM, DeepSeek, Mistral, Together, Fireworks, etc.).
+Built-in: **Cohere**, **Gemini**, **Groq**, **OpenRouter**, **Cloudflare Workers AI** + any OpenAI-compatible **custom provider** via `PROVIDERS.md` (Ollama, LM Studio, vLLM, DeepSeek, Mistral, Together, Fireworks, etc.).
 Add multiple keys via `dysfunc settings` or `/keys` — DysFunction rotates automatically when a key hits rate/token limits.
+
+| Provider | Where to get API keys |
+|---|---|
+| **Cohere** | https://dashboard.cohere.com/api-keys |
+| **Google Gemini** | https://aistudio.google.com/apikey |
+| **Groq** | https://console.groq.com/keys |
+| **OpenRouter** | https://openrouter.ai/keys |
+| **Cloudflare Workers AI** | https://dash.cloudflare.com/?to=/:account/ai/workers-ai *(custom token: https://dash.cloudflare.com/profile/api-tokens)* |
+| **Tavily Web Search** | https://app.tavily.com |
 
 ### AI Slash Commands
 | Command | Action |
@@ -86,12 +92,14 @@ Add multiple keys via `dysfunc settings` or `/keys` — DysFunction rotates auto
 | `/search <query>` | Tavily web search with clean numbered card |
 | `/inspect <url>` | Fetch & inspect readable text from a webpage |
 | `/tavily` | Set or remove your Tavily API key |
+| `/cloudflare` | Set Cloudflare Account ID, scoped API Token & optional AI Gateway ID (`/cf`) |
 | `/jobs` | View running & recent background shell jobs |
 | `/provider` | Switch AI provider or add a custom one |
 | `/keys` | Manage API key ring & automatic rotation |
 | `/model` | Fetch & pick a live model (newest first) |
 | `/think [mode]` | `compact` · `stream` · `expanded` · `off` (or interactive dropdown) |
 | `/permissions` | Toggle Open / Read / Write / Admin live mid-chat |
+| `/end_convo` | End the AI conversation immediately (`/end` alias) |
 | `/memory [note]` | View or append to persistent `MEMORY.md` |
 | `/prefs [rule]` | View or append to `PREFERENCES.md` |
 | `/undo` / `/redo` | Roll back or re-apply last workspace run |

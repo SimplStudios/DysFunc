@@ -7,6 +7,7 @@ import re
 import socket
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -208,6 +209,7 @@ def format_error_diagnosis(exc: ProviderError) -> tuple[str, str, str]:
         "timeout": "REQUEST TIMED OUT",
         "ssl_error": "SSL / TLS CERTIFICATE ERROR",
         "invalid_api_key": "INVALID API KEY (HTTP 401)",
+        "missing_account_id": "CLOUDFLARE ACCOUNT ID MISSING",
         "quota_exhausted": "QUOTA / CREDITS DEPLETED",
         "rate_limited": "RATE LIMIT HIT (HTTP 429)",
         "forbidden": "ACCESS DENIED (HTTP 403)",
@@ -327,6 +329,9 @@ def fetch_models(
     base_url: str = "",
     http_get: HttpGetFn = default_http_get,
     timeout: float = 10.0,
+    *,
+    account_id: str = "",
+    gateway_id: str = "",
 ) -> list[tuple[str, str]]:
     """
     Fetch live model IDs directly from the provider's API, sorted with NEWER models at the top!
@@ -445,6 +450,66 @@ def fetch_models(
             or_ranked.append(((0 if is_free else 1,) + rec, mid, " · ".join(parts) or "OpenRouter live model"))
         or_ranked.sort(key=lambda x: x[0])
         return [(mid, desc) for _, mid, desc in or_ranked]
+
+    if pid == "cloudflare":
+        acct = account_id.strip()
+        if not acct:
+            raise ProviderError(
+                "Cloudflare Account ID is required to fetch Workers AI models.",
+                category="missing_account_id",
+                cause="Cloudflare Workers AI needs both your scoped API Token and your Account ID.",
+                suggestion="Set your Account ID with `/cloudflare`, `/provider`, or `dysfunc settings` (or export CLOUDFLARE_ACCOUNT_ID).",
+            )
+        safe_acct = urllib.parse.quote(acct, safe="")
+        api_root = base_url.rstrip("/") if base_url else "https://api.cloudflare.com/client/v4"
+        url = f"{api_root}/accounts/{safe_acct}/ai/models/search?task=Text%20Generation&per_page=100"
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        if gateway_id.strip():
+            headers["cf-aig-gateway-id"] = gateway_id.strip()
+        data = http_get(url, headers, timeout)
+        if isinstance(data, dict) and data.get("success") is False:
+            errs = data.get("errors") or []
+            err_msg = "; ".join(str(e.get("message", e)) for e in errs if e) if isinstance(errs, list) else str(errs)
+            raise ProviderError(
+                f"Cloudflare API error: {err_msg or 'request unsuccessful'}",
+                category="bad_request",
+                cause="Cloudflare rejected the model catalog request.",
+                suggestion="Verify your Account ID and make sure your scoped token has `Workers AI - Read` + `Workers AI - Edit`.",
+            )
+        raw_cf = data.get("result") if isinstance(data.get("result"), list) else []
+        cf_ranked: list[tuple[tuple[float, int, float, str], str, str]] = []
+        for item in raw_cf:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("name") or item.get("id") or "").strip()
+            if not mid:
+                continue
+            ts = _parse_created_ts(item.get("created") or item.get("created_at") or item.get("modified_at"))
+            parts = []
+            props = item.get("properties")
+            if isinstance(props, list):
+                for pr in props:
+                    if not isinstance(pr, dict):
+                        continue
+                    prop_id = str(pr.get("property_id", "")).lower()
+                    pval = pr.get("value")
+                    if prop_id == "context_window":
+                        ctx_lbl = _fmt_ctx(pval)
+                        if ctx_lbl:
+                            parts.append(ctx_lbl)
+                    elif prop_id == "function_calling" and str(pval).lower() in ("true", "1"):
+                        parts.append("tools")
+                    elif prop_id == "beta" and str(pval).lower() in ("true", "1"):
+                        parts.append("beta")
+            if not parts:
+                desc = str(item.get("description", "")).strip()
+                if desc:
+                    short = desc if len(desc) <= 52 else desc[:49].rstrip() + "..."
+                    parts.append(short)
+            cf_ranked.append((_model_recency_key(mid, ts), mid, " · ".join(parts) or "Workers AI model"))
+        cf_ranked.sort(key=lambda x: x[0])
+        return [(mid, desc) for _, mid, desc in cf_ranked]
 
     # Custom OpenAI-compatible provider
     norm = base_url.strip().rstrip("/")
@@ -812,6 +877,45 @@ def call_openrouter(
             "HTTP-Referer": "https://github.com/SimplStudios/DysFunc",
             "X-Title": "DysFunction",
         },
+        auth_required=True,
+        exclude_tools=exclude_tools,
+    )
+
+
+def call_cloudflare(
+    api_key: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    *,
+    account_id: str,
+    gateway_id: str = "",
+    http_post: HttpPostFn = default_http_post,
+    thinking_enabled: bool = True,
+    exclude_tools: set[str] | None = None,
+) -> AIResponse:
+    """Call Cloudflare Workers AI via its OpenAI-compatible Chat Completions endpoint."""
+    acct = account_id.strip()
+    if not acct:
+        raise ProviderError(
+            "Cloudflare Account ID is required.",
+            category="missing_account_id",
+            cause="Cloudflare Workers AI needs your Account ID in addition to your scoped API Token.",
+            suggestion="Run `/cloudflare`, `/provider`, or `dysfunc settings` (or export CLOUDFLARE_ACCOUNT_ID).",
+        )
+    safe_acct = urllib.parse.quote(acct, safe="")
+    chat_url = f"https://api.cloudflare.com/client/v4/accounts/{safe_acct}/ai/v1/chat/completions"
+    extra: dict[str, str] | None = None
+    gw = gateway_id.strip()
+    if gw:
+        extra = {"cf-aig-gateway-id": gw}
+    return call_openai_compat(
+        chat_url=chat_url,
+        api_key=api_key,
+        model=model,
+        messages=messages,
+        http_post=http_post,
+        thinking_enabled=thinking_enabled,
+        extra_headers=extra,
         auth_required=True,
         exclude_tools=exclude_tools,
     )

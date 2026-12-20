@@ -104,7 +104,7 @@ def _get_config_dir() -> Path:
         return Path(override)
     _user, home, _uid = get_real_user_info()
     xdg = os.environ.get("XDG_CONFIG_HOME")
-    if xdg and os.geteuid() != 0:
+    if xdg and (not hasattr(os, "geteuid") or os.geteuid() != 0):
         return Path(xdg) / "dysfunc"
     return home / ".config" / "dysfunc"
 
@@ -207,13 +207,27 @@ def parse_providers_md(text: str) -> dict[str, CustomProvider]:
     return providers
 
 
+_CUSTOM_PROVIDERS_CACHE: dict[str, tuple[int, int, dict[str, CustomProvider]]] = {}
+
+
 def load_custom_providers() -> dict[str, CustomProvider]:
-    """Load custom providers from ~/.config/dysfunc/PROVIDERS.md."""
+    """Load custom providers from ~/.config/dysfunc/PROVIDERS.md (cached by mtime+size)."""
     path = ensure_providers_md()
+    key = str(path)
     try:
-        return parse_providers_md(path.read_text(encoding="utf-8"))
+        st = path.stat()
+    except OSError:
+        _CUSTOM_PROVIDERS_CACHE.pop(key, None)
+        return {}
+    cached = _CUSTOM_PROVIDERS_CACHE.get(key)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return dict(cached[2])
+    try:
+        parsed = parse_providers_md(path.read_text(encoding="utf-8"))
     except OSError:
         return {}
+    _CUSTOM_PROVIDERS_CACHE[key] = (st.st_mtime_ns, st.st_size, parsed)
+    return dict(parsed)
 
 
 def _format_provider_block(provider: CustomProvider) -> str:

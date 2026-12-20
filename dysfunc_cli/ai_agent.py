@@ -20,6 +20,7 @@ from .ai_providers import (
     ProviderError,
     QuotaExhaustedError,
     RateLimitError,
+    call_cloudflare,
     call_cohere,
     call_custom,
     call_gemini,
@@ -832,8 +833,55 @@ def manage_keys_interactive(cfg: DysFuncConfig, style: Style, provider_id: str |
                 print(f"  {style.bright_green('✓')} Cleared {pname} keys.")
 
 
+def _configure_cloudflare_interactive(cfg: DysFuncConfig, style: Style) -> None:
+    """Smooth guided setup for Cloudflare Workers AI (Account ID + scoped API Token + optional AI Gateway ID)."""
+    cur_acct = cfg.active_cloudflare_account_id()
+    cur_gw = cfg.active_cloudflare_gateway_id()
+    cur_keys = cfg.keys_for("cloudflare")
+    acct_lbl = cur_acct[:6] + "…" + cur_acct[-4:] if len(cur_acct) > 10 else (cur_acct or "not set")
+    gw_lbl = cur_gw or "none (optional)"
+    key_lbl = f"{len(cur_keys)} token(s)" if cur_keys else "not set"
+
+    print(render_section_header(style, "Cloudflare Workers AI Setup", f"acct: {acct_lbl} · tokens: {key_lbl} · gateway: {gw_lbl}"))
+    print(f"  {style.bold('Fastest route (template token):')}")
+    print(f"    {style.cyan('https://dash.cloudflare.com/?to=/:account/ai/workers-ai')}")
+    print(f"    {style.dim('Use REST API → Create a Workers AI API Token → copy Account ID & Token (shown once!).')}")
+    print(f"  {style.bold('Custom token (recommended over Global API Key):')}")
+    print(f"    {style.cyan('https://dash.cloudflare.com/profile/api-tokens')}")
+    print(f"    {style.dim('Grant Workers AI - Read + Edit. Leave Client IP Filtering & TTL blank for no limits.')}")
+    print(f"  {style.dim('Docs: developers.cloudflare.com/workers-ai/get-started/rest-api/ · .../models/')}\n")
+
+    acct_prompt = f"  {style.cyan('›')} Cloudflare Account ID"
+    if cur_acct:
+        acct_prompt += f" [{acct_lbl}, Enter to keep]"
+    acct_prompt += ": "
+    new_acct = _prompt_text(acct_prompt)
+    if new_acct:
+        cfg.cloudflare_account_id = new_acct.strip()
+        save_config(cfg)
+        print(f"  {style.bright_green('✓')} Saved Cloudflare Account ID.")
+
+    tok_prompt = "  Paste Workers AI API Token(s) (hidden; comma-separate for rotation, Enter to keep/skip): "
+    raw_tok = _prompt_secret(tok_prompt)
+    if raw_tok:
+        added = cfg.add_api_keys("cloudflare", raw_tok)
+        save_config(cfg)
+        print(f"  {style.bright_green('✓')} Added {added} Cloudflare API token(s) (chmod 0600).")
+
+    gw_prompt = f"  {style.cyan('›')} Optional AI Gateway ID (Enter to keep [{gw_lbl}], '-' to clear): "
+    new_gw = _prompt_text(gw_prompt)
+    if new_gw == "-":
+        cfg.cloudflare_gateway_id = ""
+        save_config(cfg)
+        print(f"  {style.bright_green('✓')} Cleared AI Gateway ID.")
+    elif new_gw:
+        cfg.cloudflare_gateway_id = new_gw.strip()
+        save_config(cfg)
+        print(f"  {style.bright_green('✓')} Saved AI Gateway ID ({cfg.cloudflare_gateway_id}).")
+
+
 def select_provider_interactive(cfg: DysFuncConfig, style: Style) -> None:
-    """Clean provider switcher: Cohere, Gemini, Groq, OpenRouter + custom PROVIDERS.md entries."""
+    """Clean provider switcher: Cohere, Gemini, Groq, OpenRouter, Cloudflare + custom PROVIDERS.md entries."""
     while True:
         cmap = load_custom_providers()
         md_path = get_providers_md_path()
@@ -844,8 +892,10 @@ def select_provider_interactive(cfg: DysFuncConfig, style: Style) -> None:
             kcount = len(cfg.keys_for(pid))
             ktxt = f"{kcount} key(s)" if kcount else "no key"
             mtxt = cfg.model_for(pid) or "live fetch"
+            hint = str(meta.get("key_hint", ""))
             mark = "ACTIVE" if cfg.provider == pid else str(meta["badge"])
-            items.append(MenuItem(pid, str(meta["name"]), detail=f"{ktxt} · model: {mtxt}", badge=mark))
+            detail = f"{ktxt} · model: {mtxt}" + (f" · keys: {hint}" if hint else "")
+            items.append(MenuItem(pid, str(meta["name"]), detail=detail, badge=mark))
 
         for cid, cp in cmap.items():
             kcount = len(cfg.keys_for(cid))
@@ -854,6 +904,7 @@ def select_provider_interactive(cfg: DysFuncConfig, style: Style) -> None:
             mark = "ACTIVE" if cfg.provider == cid else "CUSTOM"
             items.append(MenuItem(cid, cp.name, detail=f"{cp.normalized_base_url} · {ktxt} · {mtxt}", badge=mark))
 
+        items.append(MenuItem("__links__", "Where to get API keys (all provider links)", badge="LINKS"))
         items.append(MenuItem("__add__", "+ Add custom OpenAI-compatible provider", detail=f"Saves to {md_path}", badge="NEW"))
         items.append(MenuItem("__md__", "Show PROVIDERS.md tutorial & file path", badge="DOCS"))
         items.append(MenuItem("__done__", "Back", badge="DONE"))
@@ -861,6 +912,14 @@ def select_provider_interactive(cfg: DysFuncConfig, style: Style) -> None:
         picked = select_menu("Choose AI Provider:", items, style)
         if not picked or picked.key == "__done__":
             return
+        if picked.key == "__links__":
+            print(render_section_header(style, "Where to Get API Keys", "copy or click any link"))
+            for pid in DEFAULT_PROVIDER_ORDER:
+                meta = BUILTIN_PROVIDERS[pid]
+                print(f"  {style.bold(str(meta['name'])):<28} {style.cyan(str(meta.get('key_hint', '')))}")
+            print(f"  {style.bold('Tavily Web Search'):<28} {style.cyan('https://app.tavily.com')}")
+            print(f"  {style.dim('Cloudflare custom token:')}     {style.cyan('https://dash.cloudflare.com/profile/api-tokens')}\n")
+            continue
         if picked.key == "__add__":
             add_custom_provider_interactive(cfg, style)
             return
@@ -875,8 +934,12 @@ def select_provider_interactive(cfg: DysFuncConfig, style: Style) -> None:
         save_config(cfg)
         pname = provider_display_name(cfg.provider, custom_map=cmap)
         print(f"  {style.bright_green('✓')} Active provider set to {style.bold(pname)}.")
-        # Gently prompt for key or model if missing
-        if provider_auth_required(cfg.provider, custom_map=cmap) and not cfg.active_api_key():
+        # Gently prompt for credentials / Account ID or model if missing
+        if cfg.provider == "cloudflare" and (not cfg.active_api_key() or not cfg.active_cloudflare_account_id()):
+            print(f"  {style.dim('Cloudflare Workers AI needs both an Account ID and a scoped API Token.')}")
+            if confirm("Set up Cloudflare Account ID, Token & optional Gateway ID now?", style, default=True):
+                _configure_cloudflare_interactive(cfg, style)
+        elif provider_auth_required(cfg.provider, custom_map=cmap) and not cfg.active_api_key():
             if confirm(f"No API key saved for {pname} yet. Add one now?", style, default=True):
                 manage_keys_interactive(cfg, style, cfg.provider)
         if not cfg.active_model():
@@ -901,6 +964,19 @@ def select_model_interactive(
     models: list[tuple[str, str]] = []
     source_label = "live API"
 
+    cf_acct = cfg.active_cloudflare_account_id() if pid == "cloudflare" else ""
+    cf_gw = cfg.active_cloudflare_gateway_id() if pid == "cloudflare" else ""
+
+    if pid == "cloudflare" and not cf_acct:
+        print(f"  {style.yellow('!')} Cloudflare Account ID isn't set yet — needed to fetch live Workers AI models.")
+        if confirm("Run Cloudflare setup now?", style, default=True):
+            _configure_cloudflare_interactive(cfg, style)
+            cf_acct = cfg.active_cloudflare_account_id()
+            cf_gw = cfg.active_cloudflare_gateway_id()
+            api_key = cfg.active_api_key()
+        if not cf_acct:
+            return
+
     if auth_req and not api_key and pid != "openrouter":
         print(f"  {style.yellow('!')} Add a {pname} API key first so DysFunction can fetch live models.")
         if confirm("Enter a custom model ID manually instead?", style, default=False):
@@ -913,7 +989,14 @@ def select_model_interactive(
 
     with Spinner(f"Fetching live models from {pname}...", style=style):
         try:
-            models = fetch_models(pid, api_key=api_key, base_url=base_url, http_get=http_get)
+            models = fetch_models(
+                pid,
+                api_key=api_key,
+                base_url=base_url,
+                http_get=http_get,
+                account_id=cf_acct,
+                gateway_id=cf_gw,
+            )
             if models:
                 save_models_cache(pid, models)
         except ProviderError as exc:
@@ -958,7 +1041,14 @@ def select_model_interactive(
         if picked.key == "__refresh__":
             with Spinner(f"Refreshing live models from {pname}...", style=style):
                 try:
-                    fresh = fetch_models(pid, api_key=api_key, base_url=base_url, http_get=http_get)
+                    fresh = fetch_models(
+                        pid,
+                        api_key=api_key,
+                        base_url=base_url,
+                        http_get=http_get,
+                        account_id=cf_acct,
+                        gateway_id=cf_gw,
+                    )
                     if fresh:
                         models = fresh
                         source_label = "live API"
@@ -1029,6 +1119,11 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
             [
                 MenuItem("provider", f"AI Provider & Custom Providers ({pname})", badge="AI"),
                 MenuItem("keys", f"API Key Ring & Rotation ({klabel})", badge="KEYS"),
+                *(
+                    [MenuItem("cloudflare", f"Cloudflare Account & AI Gateway ({'set' if cfg.active_cloudflare_account_id() else 'missing ID'})", badge="CF")]
+                    if cfg.provider == "cloudflare" or cfg.active_cloudflare_account_id()
+                    else []
+                ),
                 MenuItem("model", f"Model Selector — Live & Newest First ({mname})", badge="MODEL"),
                 MenuItem("tavily", f"Web Search — Tavily API Key ({tlabel})", badge="WEB"),
                 MenuItem("workspace", f"Default Coding Folders ({ws_label})", badge="DIR"),
@@ -1048,6 +1143,8 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
             select_provider_interactive(cfg, style)
         elif choice.key == "keys":
             manage_keys_interactive(cfg, style, cfg.provider)
+        elif choice.key == "cloudflare":
+            _configure_cloudflare_interactive(cfg, style)
         elif choice.key == "model":
             select_model_interactive(cfg, style)
         elif choice.key == "tavily":
@@ -1149,21 +1246,33 @@ def ensure_ai_ready(cfg: DysFuncConfig, style: Style) -> bool:
 
     cmap = load_custom_providers()
     auth_req = provider_auth_required(cfg.provider, custom_map=cmap)
-    if auth_req and not cfg.active_api_key():
+    needs_cf_acct = cfg.provider == "cloudflare" and not cfg.active_cloudflare_account_id()
+    if (auth_req and not cfg.active_api_key()) or needs_cf_acct:
         pname = provider_display_name(cfg.provider, custom_map=cmap)
-        print(f"\n  {style.yellow('!')} No {pname} API key configured yet.")
-        print(f"  {style.dim('Add one or multiple keys (for auto-rotation) — saved locally with chmod 0600.')}")
-        if not confirm("Configure your AI provider, API key(s) & live model now?", style, default=True):
-            return False
-        configure_ai_interactive(cfg, style)
-        cfg.auto_save_active_key()
-        cmap = load_custom_providers()
-        auth_req = provider_auth_required(cfg.provider, custom_map=cmap)
-        if auth_req and not cfg.active_api_key():
-            return False
+        if cfg.provider == "cloudflare":
+            print(f"\n  {style.yellow('!')} Cloudflare Workers AI needs your Account ID and a scoped API Token.")
+            if not confirm("Configure Cloudflare Workers AI now?", style, default=True):
+                return False
+            _configure_cloudflare_interactive(cfg, style)
+            cfg.auto_save_active_key()
+            if not cfg.active_api_key() or not cfg.active_cloudflare_account_id():
+                return False
+        else:
+            print(f"\n  {style.yellow('!')} No {pname} API key configured yet.")
+            print(f"  {style.dim('Add one or multiple keys (for auto-rotation) — saved locally with chmod 0600.')}")
+            if not confirm("Configure your AI provider, API key(s) & live model now?", style, default=True):
+                return False
+            configure_ai_interactive(cfg, style)
+            cfg.auto_save_active_key()
+            cmap = load_custom_providers()
+            auth_req = provider_auth_required(cfg.provider, custom_map=cmap)
+            if auth_req and not cfg.active_api_key():
+                return False
 
     if not cfg.active_model():
         select_model_interactive(cfg, style)
+    if cfg.provider == "cloudflare" and not cfg.active_cloudflare_account_id():
+        return False
     return bool(cfg.active_model()) and (not auth_req or bool(cfg.active_api_key()))
 
 
@@ -1188,6 +1297,17 @@ def _dispatch_provider_call(
         return call_groq(api_key, model, openai_messages, http_post=http_post, thinking_enabled=thinking_enabled, exclude_tools=exclude)
     if pid == "openrouter":
         return call_openrouter(api_key, model, openai_messages, http_post=http_post, thinking_enabled=thinking_enabled, exclude_tools=exclude)
+    if pid == "cloudflare":
+        return call_cloudflare(
+            api_key,
+            model,
+            openai_messages,
+            account_id=cfg.active_cloudflare_account_id(),
+            gateway_id=cfg.active_cloudflare_gateway_id(),
+            http_post=http_post,
+            thinking_enabled=thinking_enabled,
+            exclude_tools=exclude,
+        )
     cmap = load_custom_providers()
     if pid not in cmap:
         raise ProviderError(f"Unknown custom provider '{cfg.provider}'. Check {get_providers_md_path()}.")
@@ -1306,6 +1426,9 @@ def run_ai_turn(
                         "text": resp.thinking,
                         "expanded": (cfg.thinking_mode == "expanded"),
                     })
+                    # Keep RAM lean silently during very long sessions while preserving recent /think items
+                    if len(thought_history) > 50:
+                        del thought_history[: len(thought_history) - 50]
                 # Non-blocking on TTY stream mode: AI immediately continues to tools/replies!
                 streamer.start(
                     resp.thinking, mode=cfg.thinking_mode, duration_sec=elapsed, thought_index=t_idx
@@ -1417,7 +1540,7 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
     print(f"  {style.dim('Workspace:')} {cwd}  {style.dim('· reports → dysfunc-data/ · cmd: dysfunc')}")
     print(f"  {style.dim('Legend:')}    {style.bright_green('YOU')} · {style.magenta('THOUGHT')} · {style.yellow('TOOL')} · {style.bright_blue('WEB')} · {style.bright_cyan('DYSFUNCTION AI')}")
     print(f"  {style.dim('Thinking:')}  {cfg.thinking_mode}  {style.dim('(/think compact | stream | expanded | off)')}")
-    print(f"  {style.dim('Commands:  /search · /inspect · /tavily · /jobs · /provider · /keys · /model · /permissions · /undo · /exit')}\n")
+    print(f"  {style.dim('Commands:  /search · /inspect · /tavily · /cloudflare · /provider · /keys · /model · /end_convo · /exit')}\n")
 
     ensure_default_docs()
     cohere_messages: list[dict[str, Any]] = []
@@ -1476,7 +1599,41 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
             parts = user_input.split(maxsplit=1)
             cmd = parts[0].lower()
             arg = parts[1].strip() if len(parts) > 1 else ""
+            if cmd in ("/end_convo", "/end"):
+                active = GLOBAL_JOB_MANAGER.active_jobs()
+                if active:
+                    print(
+                        f"\n  {style.bright_yellow('!')} Ending this conversation will also stop "
+                        f"{len(active)} running command process(es):"
+                    )
+                    for jb in active[:5]:
+                        print(f"    {style.dim('•')} {jb['job_id']}: {str(jb['command'])[:64]}")
+                    if len(active) > 5:
+                        print(f"    {style.dim(f'…and {len(active) - 5} more')}")
+                    if not confirm("Stop those running processes and end the conversation?", style, default=True):
+                        print(f"  {style.dim('Cancelled — conversation and running command processes are still active.')}\n")
+                        continue
+                    stopped = GLOBAL_JOB_MANAGER.terminate_all()
+                    print(f"  {style.dim(f'Stopped {len(stopped)} running command process(es).')}")
+                print(f"\n  {style.bright_green('Have a wonderful day!')}\n")
+                return 0
             if cmd in ("/exit", "/quit", "/q"):
+                active = GLOBAL_JOB_MANAGER.active_jobs()
+                if active:
+                    print(
+                        f"\n  {style.bright_yellow('!')} Exiting will also stop "
+                        f"{len(active)} running command process(es):"
+                    )
+                    for jb in active[:5]:
+                        print(f"    {style.dim('•')} {jb['job_id']}: {str(jb['command'])[:64]}")
+                    if len(active) > 5:
+                        print(f"    {style.dim(f'…and {len(active) - 5} more')}")
+                    if not confirm(f"Stop those processes and end {__app_name__} AI chat?", style, default=True):
+                        continue
+                    stopped = GLOBAL_JOB_MANAGER.terminate_all()
+                    print(f"  {style.dim(f'Stopped {len(stopped)} running command process(es).')}")
+                    print(f"\n  {style.bright_green('Have a wonderful day!')}\n")
+                    return 0
                 if confirm(f"End {__app_name__} AI chat?", style, default=True):
                     print(f"\n  {style.bright_green('Have a wonderful day!')}\n")
                     return 0
@@ -1488,7 +1645,8 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                     f"    /inspect <url> Fetch & inspect readable text from a webpage\n"
                     f"    /tavily        Save or clear your Tavily API key\n"
                     f"    /jobs          View running & recent background shell jobs\n"
-                    f"    /provider      Switch provider (Cohere, Gemini, Groq, OpenRouter, or custom .md)\n"
+                    f"    /provider      Switch provider (Cohere, Gemini, Groq, OpenRouter, Cloudflare, or custom .md)\n"
+                    f"    /cloudflare    Set Cloudflare Account ID, scoped API Token & AI Gateway ID (/cf alias)\n"
                     f"    /keys          Manage API key ring & automatic rotation\n"
                     f"    /model         Fetch & select a live model (newest first, searchable)\n"
                     f"    /think [mode]  Toggle thoughts or set: compact | stream | expanded | off\n"
@@ -1500,8 +1658,12 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                     f"    /permissions   Toggle Open, Read, Write, Admin permissions\n"
                     f"    /settings      Open full {__app_name__} settings\n"
                     f"    /clear         Reset conversation memory & thoughts\n"
-                    f"    /exit          Exit AI chat\n"
+                    f"    /end_convo     End chat immediately; warns & stops running jobs (/end)\n"
+                    f"    /exit          Exit AI chat (asks to confirm)\n"
                 )
+                continue
+            if cmd in ("/cloudflare", "/cf"):
+                _configure_cloudflare_interactive(cfg, style)
                 continue
             if cmd == "/tavily":
                 manage_tavily_key_interactive(cfg, style)

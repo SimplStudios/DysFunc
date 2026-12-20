@@ -23,7 +23,7 @@ BUILTIN_PROVIDERS: dict[str, dict[str, Any]] = {
         "models_url": "https://api.cohere.com/v1/models?endpoint=chat",
         "env_key": "COHERE_API_KEY",
         "auth_required": True,
-        "key_hint": "dashboard.cohere.com/api-keys",
+        "key_hint": "https://dashboard.cohere.com/api-keys",
         "badge": "COHERE",
     },
     "gemini": {
@@ -33,7 +33,7 @@ BUILTIN_PROVIDERS: dict[str, dict[str, Any]] = {
         "models_url": "https://generativelanguage.googleapis.com/v1beta/models",
         "env_key": "GEMINI_API_KEY",
         "auth_required": True,
-        "key_hint": "aistudio.google.com/apikey",
+        "key_hint": "https://aistudio.google.com/apikey",
         "badge": "GEMINI",
     },
     "groq": {
@@ -44,7 +44,7 @@ BUILTIN_PROVIDERS: dict[str, dict[str, Any]] = {
         "models_url": "https://api.groq.com/openai/v1/models",
         "env_key": "GROQ_API_KEY",
         "auth_required": True,
-        "key_hint": "console.groq.com/keys",
+        "key_hint": "https://console.groq.com/keys",
         "badge": "GROQ",
     },
     "openrouter": {
@@ -55,12 +55,21 @@ BUILTIN_PROVIDERS: dict[str, dict[str, Any]] = {
         "models_url": "https://openrouter.ai/api/v1/models",
         "env_key": "OPENROUTER_API_KEY",
         "auth_required": True,
-        "key_hint": "openrouter.ai/keys",
+        "key_hint": "https://openrouter.ai/keys",
         "badge": "ROUTER",
+    },
+    "cloudflare": {
+        "name": "Cloudflare Workers AI",
+        "dialect": "openai",
+        "base_url": "https://api.cloudflare.com/client/v4",
+        "env_key": "CLOUDFLARE_API_TOKEN",
+        "auth_required": True,
+        "key_hint": "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+        "badge": "CF",
     },
 }
 
-DEFAULT_PROVIDER_ORDER: tuple[str, ...] = ("cohere", "gemini", "groq", "openrouter")
+DEFAULT_PROVIDER_ORDER: tuple[str, ...] = ("cohere", "gemini", "groq", "openrouter", "cloudflare")
 
 RETENTION_PRESETS: list[tuple[int, str]] = [
     (1, "1 day"),
@@ -189,7 +198,7 @@ class AIPermissions:
 
 @dataclass
 class DysFuncConfig:
-    provider: str = "cohere"  # "cohere" | "gemini" | "groq" | "openrouter" | <custom-id>
+    provider: str = "cohere"  # "cohere" | "gemini" | "groq" | "openrouter" | "cloudflare" | <custom-id>
     api_keys: dict[str, list[str]] = field(default_factory=dict)
     active_key_index: dict[str, int] = field(default_factory=dict)
     models: dict[str, str] = field(default_factory=dict)
@@ -202,6 +211,9 @@ class DysFuncConfig:
     check_updates: bool = True
     last_update_check: float = 0.0
     latest_known_version: str = ""
+    tavily_api_key: str = ""
+    cloudflare_account_id: str = ""
+    cloudflare_gateway_id: str = ""
     go_aliases: dict[str, str] = field(default_factory=dict)
     permissions: AIPermissions = field(default_factory=AIPermissions)
 
@@ -221,6 +233,8 @@ class DysFuncConfig:
         last_update_check: float = 0.0,
         latest_known_version: str = "",
         tavily_api_key: str = "",
+        cloudflare_account_id: str = "",
+        cloudflare_gateway_id: str = "",
         go_aliases: dict[str, str] | None = None,
         permissions: AIPermissions | None = None,
         *,
@@ -243,6 +257,8 @@ class DysFuncConfig:
         self.last_update_check = last_update_check
         self.latest_known_version = latest_known_version
         self.tavily_api_key = str(tavily_api_key or "").strip()
+        self.cloudflare_account_id = str(cloudflare_account_id or "").strip()
+        self.cloudflare_gateway_id = str(cloudflare_gateway_id or "").strip()
         self.go_aliases = {
             str(k).strip().lower(): str(v).strip()
             for k, v in (go_aliases or {}).items()
@@ -263,6 +279,16 @@ class DysFuncConfig:
         if self.tavily_api_key.strip():
             return self.tavily_api_key.strip()
         return os.environ.get("TAVILY_API_KEY", "").strip()
+
+    def active_cloudflare_account_id(self) -> str:
+        if self.cloudflare_account_id.strip():
+            return self.cloudflare_account_id.strip()
+        return os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+
+    def active_cloudflare_gateway_id(self) -> str:
+        if self.cloudflare_gateway_id.strip():
+            return self.cloudflare_gateway_id.strip()
+        return os.environ.get("CLOUDFLARE_GATEWAY_ID", "").strip()
 
     # ── Backward-compatible convenience properties ────────────────────────────
     @property
@@ -449,6 +475,14 @@ class DysFuncConfig:
         if tav_env and not self.tavily_api_key:
             self.tavily_api_key = tav_env
             changed = True
+        cf_acct = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        if cf_acct and not self.cloudflare_account_id:
+            self.cloudflare_account_id = cf_acct
+            changed = True
+        cf_gw = os.environ.get("CLOUDFLARE_GATEWAY_ID", "").strip()
+        if cf_gw and not self.cloudflare_gateway_id:
+            self.cloudflare_gateway_id = cf_gw
+            changed = True
         if changed:
             save_config(self)
         return changed
@@ -554,6 +588,8 @@ class DysFuncConfig:
             last_update_check=last_check,
             latest_known_version=str(raw.get("latest_known_version", "")),
             tavily_api_key=str(raw.get("tavily_api_key", "")),
+            cloudflare_account_id=str(raw.get("cloudflare_account_id", "")),
+            cloudflare_gateway_id=str(raw.get("cloudflare_gateway_id", "")),
             go_aliases=raw.get("go_aliases") if isinstance(raw.get("go_aliases"), dict) else {},
             permissions=perms,
         )

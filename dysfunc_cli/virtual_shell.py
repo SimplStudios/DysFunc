@@ -9,9 +9,10 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TextIO
 
 try:
     import pty
@@ -50,6 +51,13 @@ def _default_terminal_password_prompt(prompt_label: str) -> str | None:
         return None
 
 
+_MAX_STDOUT_BYTES = 512_000      # 512 KB rolling buffer while running (O(1) eviction)
+_MAX_STDERR_BYTES = 256_000      # 256 KB rolling buffer while running
+_COMPACT_STDOUT_BYTES = 128_000  # 128 KB retained tail once finished
+_COMPACT_STDERR_BYTES = 64_000   # 64 KB retained tail once finished
+_MAX_FINISHED_JOBS = 40          # Keep latest 40 finished jobs in /jobs history (never drops running jobs)
+
+
 def shape_output(
     raw: str,
     *,
@@ -60,25 +68,41 @@ def shape_output(
     max_output_chars: int = 12000,
 ) -> tuple[str, int, bool]:
     txt = _ANSI_RE.sub("", raw) if strip_ansi else raw
-    lines = txt.splitlines()
-    total_lines = len(lines)
-    if grep_pat:
-        try:
-            rx = re.compile(grep_pat, re.IGNORECASE)
-            lines = [ln for ln in lines if rx.search(ln)]
-        except re.error:
-            gl = grep_pat.casefold()
-            lines = [ln for ln in lines if gl in ln.casefold()]
     truncated = False
-    if head_lines is not None and head_lines >= 0:
-        if len(lines) > head_lines:
+    total_lines = 0
+
+    # Fast path: tail-only without grep/head uses a bounded deque instead of storing every line
+    if not grep_pat and head_lines is None and tail_lines is not None:
+        if tail_lines <= 0:
+            total_lines = sum(1 for _ in txt.splitlines())
+            return "", total_lines, total_lines > 0
+        tail_buf: deque[str] = deque(maxlen=tail_lines)
+        for ln in txt.splitlines():
+            total_lines += 1
+            tail_buf.append(ln)
+        if total_lines > tail_lines:
             truncated = True
-        lines = lines[:head_lines]
-    if tail_lines is not None and tail_lines >= 0:
-        if len(lines) > tail_lines:
-            truncated = True
-        lines = lines[-tail_lines:] if tail_lines > 0 else []
-    joined = "\n".join(lines)
+        joined = "\n".join(tail_buf)
+    else:
+        lines = txt.splitlines()
+        total_lines = len(lines)
+        if grep_pat:
+            try:
+                rx = re.compile(grep_pat, re.IGNORECASE)
+                lines = [ln for ln in lines if rx.search(ln)]
+            except re.error:
+                gl = grep_pat.casefold()
+                lines = [ln for ln in lines if gl in ln.casefold()]
+        if head_lines is not None and head_lines >= 0:
+            if len(lines) > head_lines:
+                truncated = True
+            lines = lines[:head_lines]
+        if tail_lines is not None and tail_lines >= 0:
+            if len(lines) > tail_lines:
+                truncated = True
+            lines = lines[-tail_lines:] if tail_lines > 0 else []
+        joined = "\n".join(lines)
+
     if len(joined) > max_output_chars:
         joined = joined[:max_output_chars] + f"\n...[truncated to {max_output_chars} chars]"
         truncated = True
@@ -99,39 +123,96 @@ class VirtualJob:
     sudo_prompts_handled: int = 0
     saved_path: str = ""
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    _stdout_chunks: list[str] = field(default_factory=list, repr=False)
-    _stderr_chunks: list[str] = field(default_factory=list, repr=False)
+    _stdout_chunks: deque[str] = field(default_factory=deque, repr=False)
+    _stderr_chunks: deque[str] = field(default_factory=deque, repr=False)
+    _stdout_bytes: int = 0
+    _stderr_bytes: int = 0
+    _stdout_lines_seen: int = 0
+    _stderr_lines_seen: int = 0
+    _stdout_dropped: bool = False
+    _stderr_dropped: bool = False
     _done_event: threading.Event = field(default_factory=threading.Event, repr=False)
     _proc: subprocess.Popen[Any] | None = field(default=None, repr=False)
     _master_fd: int | None = field(default=None, repr=False)
+    _save_fh: TextIO | None = field(default=None, repr=False)
+    _save_strip_ansi: bool = False
     _secrets_to_redact: list[str] = field(default_factory=list, repr=False)
+
+    def _redact(self, chunk: str) -> str:
+        for secret in self._secrets_to_redact:
+            if secret and secret in chunk:
+                chunk = chunk.replace(secret, "[REDACTED]")
+        return chunk
+
+    def _stream_save(self, chunk: str) -> None:
+        fh = self._save_fh
+        if fh is None:
+            return
+        try:
+            fh.write(_ANSI_RE.sub("", chunk) if self._save_strip_ansi else chunk)
+        except OSError:
+            pass
+
+    def _trim_deque(self, buf: deque[str], cur_bytes: int, limit: int) -> tuple[int, bool]:
+        dropped = False
+        while cur_bytes > limit and len(buf) > 1:
+            removed = buf.popleft()
+            cur_bytes -= len(removed)
+            dropped = True
+        return cur_bytes, dropped
 
     def append_stdout(self, chunk: str) -> None:
         if not chunk:
             return
         with self._lock:
-            for secret in self._secrets_to_redact:
-                if secret and secret in chunk:
-                    chunk = chunk.replace(secret, "[REDACTED]")
+            chunk = self._redact(chunk)
+            self._stream_save(chunk)
             self._stdout_chunks.append(chunk)
-            # Keep memory bounded (~2 MB rolling buffer)
-            total = sum(len(c) for c in self._stdout_chunks)
-            while total > 2_000_000 and len(self._stdout_chunks) > 1:
-                removed = self._stdout_chunks.pop(0)
-                total -= len(removed)
+            self._stdout_bytes += len(chunk)
+            self._stdout_lines_seen += chunk.count("\n")
+            if self._stdout_bytes > _MAX_STDOUT_BYTES:
+                self._stdout_bytes, dropped = self._trim_deque(self._stdout_chunks, self._stdout_bytes, _MAX_STDOUT_BYTES)
+                if dropped:
+                    self._stdout_dropped = True
 
     def append_stderr(self, chunk: str) -> None:
         if not chunk:
             return
         with self._lock:
-            for secret in self._secrets_to_redact:
-                if secret and secret in chunk:
-                    chunk = chunk.replace(secret, "[REDACTED]")
+            chunk = self._redact(chunk)
+            self._stream_save(chunk)
             self._stderr_chunks.append(chunk)
-            total = sum(len(c) for c in self._stderr_chunks)
-            while total > 1_000_000 and len(self._stderr_chunks) > 1:
-                removed = self._stderr_chunks.pop(0)
-                total -= len(removed)
+            self._stderr_bytes += len(chunk)
+            self._stderr_lines_seen += chunk.count("\n")
+            if self._stderr_bytes > _MAX_STDERR_BYTES:
+                self._stderr_bytes, dropped = self._trim_deque(self._stderr_chunks, self._stderr_bytes, _MAX_STDERR_BYTES)
+                if dropped:
+                    self._stderr_dropped = True
+
+    def _compact_after_finish(self) -> None:
+        """Silently shrink finished job buffers & clear secret list without losing /jobs functionality."""
+        with self._lock:
+            if self._save_fh is not None:
+                try:
+                    self._save_fh.flush()
+                    self._save_fh.close()
+                except OSError:
+                    pass
+                self._save_fh = None
+            self._secrets_to_redact.clear()
+            if self._stdout_bytes > _COMPACT_STDOUT_BYTES:
+                self._stdout_bytes, dropped = self._trim_deque(
+                    self._stdout_chunks, self._stdout_bytes, _COMPACT_STDOUT_BYTES
+                )
+                if dropped:
+                    self._stdout_dropped = True
+            if self._stderr_bytes > _COMPACT_STDERR_BYTES:
+                self._stderr_bytes, dropped = self._trim_deque(
+                    self._stderr_chunks, self._stderr_bytes, _COMPACT_STDERR_BYTES
+                )
+                if dropped:
+                    self._stderr_dropped = True
+            self._proc = None
 
     def raw_stdout(self) -> str:
         with self._lock:
@@ -185,10 +266,10 @@ class VirtualJob:
             "sudo_prompts_handled": self.sudo_prompts_handled,
             "stdout": out_txt,
             "stderr": err_txt,
-            "total_stdout_lines": out_lines,
-            "total_stderr_lines": err_lines,
-            "stdout_truncated": out_trunc,
-            "stderr_truncated": err_trunc,
+            "total_stdout_lines": max(out_lines, self._stdout_lines_seen),
+            "total_stderr_lines": max(err_lines, self._stderr_lines_seen),
+            "stdout_truncated": out_trunc or self._stdout_dropped,
+            "stderr_truncated": err_trunc or self._stderr_dropped,
             "saved_path": self.saved_path,
         }
 
@@ -223,11 +304,37 @@ class VirtualJobManager:
             for j in jobs
         ]
 
+    def active_jobs(self) -> list[dict[str, Any]]:
+        """Return metadata for currently running background command processes."""
+        with self._lock:
+            jobs = [j for j in self._jobs.values() if j.status == "running"]
+        return [
+            {
+                "job_id": j.job_id,
+                "status": j.status,
+                "command": j.command,
+                "cwd": j.cwd,
+                "pid": j.pid,
+                "elapsed_sec": j.elapsed(),
+            }
+            for j in jobs
+        ]
+
+    def _prune_finished(self) -> None:
+        """Silently keep only the latest _MAX_FINISHED_JOBS finished jobs in memory."""
+        with self._lock:
+            finished = [j for j in self._jobs.values() if j.status != "running"]
+            if len(finished) <= _MAX_FINISHED_JOBS:
+                return
+            finished.sort(key=lambda j: j.finished_at or 0.0)
+            for old in finished[: len(finished) - _MAX_FINISHED_JOBS]:
+                self._jobs.pop(old.job_id, None)
+
     def get(self, job_id: str) -> VirtualJob | None:
         with self._lock:
             return self._jobs.get(job_id.strip())
 
-    def stop(self, job_id: str) -> dict[str, Any]:
+    def stop(self, job_id: str, timeout: float = 3.0) -> dict[str, Any]:
         job = self.get(job_id)
         if not job:
             return {"ok": False, "error": f"No job found with id '{job_id}'."}
@@ -243,16 +350,34 @@ class VirtualJobManager:
             else:
                 proc.terminate()
             try:
-                proc.wait(timeout=3.0)
+                proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                if os.name == "posix" and job.pid:
+                    try:
+                        os.killpg(os.getpgid(job.pid), signal.SIGKILL)
+                    except OSError:
+                        proc.kill()
+                else:
+                    proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
         except OSError as exc:
             return {"ok": False, "error": f"Could not stop {job_id}: {exc}"}
+        if job._master_fd is not None:
+            try:
+                os.close(job._master_fd)
+            except OSError:
+                pass
+            job._master_fd = None
         with job._lock:
             job.status = "stopped"
             job.returncode = proc.returncode if proc.returncode is not None else -15
             job.finished_at = time.monotonic()
             job._done_event.set()
+        job._compact_after_finish()
+        self._prune_finished()
         return {
             "ok": True,
             "job_id": job.job_id,
@@ -260,6 +385,11 @@ class VirtualJobManager:
             "returncode": job.returncode,
             "elapsed_sec": job.elapsed(),
         }
+
+    def terminate_all(self, timeout: float = 2.0) -> list[dict[str, Any]]:
+        """Stop all currently running background command processes cleanly."""
+        running_ids = [j["job_id"] for j in self.active_jobs()]
+        return [self.stop(jid, timeout=timeout) for jid in running_ids]
 
     def start_command(
         self,
@@ -290,6 +420,14 @@ class VirtualJobManager:
         """
         job_id = self._next_id()
         job = VirtualJob(job_id=job_id, command=command, cwd=str(cwd), started_at=time.monotonic())
+        if save_to_file is not None:
+            try:
+                save_to_file.parent.mkdir(parents=True, exist_ok=True)
+                job._save_fh = open(save_to_file, "w", encoding="utf-8", errors="replace")
+                job._save_strip_ansi = strip_ansi
+                job.saved_path = str(save_to_file)
+            except OSError:
+                job._save_fh = None
         with self._lock:
             self._jobs[job_id] = job
 
@@ -342,20 +480,28 @@ class VirtualJobManager:
         return snap
 
     def _finalize_save(self, job: VirtualJob, save_to_file: Path | None, strip_ansi: bool) -> None:
-        if save_to_file is None:
-            return
-        try:
-            save_to_file.parent.mkdir(parents=True, exist_ok=True)
-            content = job.raw_stdout()
-            err = job.raw_stderr()
-            if err:
-                content += f"\n--- STDERR ---\n{err}"
-            if strip_ansi:
-                content = _ANSI_RE.sub("", content)
-            save_to_file.write_text(content, encoding="utf-8")
-            job.saved_path = str(save_to_file)
-        except OSError:
-            pass
+        # Output is streamed live to save_to_file when configured — just flush & close cleanly.
+        if job._save_fh is not None:
+            with job._lock:
+                try:
+                    job._save_fh.flush()
+                    job._save_fh.close()
+                except OSError:
+                    pass
+                job._save_fh = None
+        elif save_to_file is not None and not job.saved_path:
+            try:
+                save_to_file.parent.mkdir(parents=True, exist_ok=True)
+                content = job.raw_stdout()
+                err = job.raw_stderr()
+                if err:
+                    content += f"\n--- STDERR ---\n{err}"
+                if strip_ansi:
+                    content = _ANSI_RE.sub("", content)
+                save_to_file.write_text(content, encoding="utf-8")
+                job.saved_path = str(save_to_file)
+            except OSError:
+                pass
 
     def _launch_pty(
         self,
@@ -441,10 +587,12 @@ class VirtualJobManager:
                             pass
                         break
             finally:
-                try:
-                    os.close(master_fd)
-                except OSError:
-                    pass
+                if job._master_fd is not None:
+                    try:
+                        os.close(job._master_fd)
+                    except OSError:
+                        pass
+                    job._master_fd = None
                 rc = proc.wait()
                 self._finalize_save(job, save_to_file, strip_ansi)
                 with job._lock:
@@ -453,6 +601,8 @@ class VirtualJobManager:
                     job.returncode = rc
                     job.finished_at = time.monotonic()
                     job._done_event.set()
+                job._compact_after_finish()
+                self._prune_finished()
 
         t = threading.Thread(target=_reader, name=f"dysfunc-{job.job_id}", daemon=True)
         t.start()
@@ -499,6 +649,11 @@ class VirtualJobManager:
                     job.append_stdout(line)
             except (OSError, ValueError):
                 pass
+            finally:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
 
         def _pump_err() -> None:
             if merge_stderr or proc.stderr is None:
@@ -508,6 +663,11 @@ class VirtualJobManager:
                     job.append_stderr(line)
             except (OSError, ValueError):
                 pass
+            finally:
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
 
         def _supervisor() -> None:
             t_out = threading.Thread(target=_pump_out, daemon=True)
@@ -517,6 +677,12 @@ class VirtualJobManager:
             rc = proc.wait()
             t_out.join(timeout=2.0)
             t_err.join(timeout=2.0)
+            for stream in (proc.stdout, proc.stderr, proc.stdin):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
             self._finalize_save(job, save_to_file, strip_ansi)
             with job._lock:
                 if job.status == "running":
@@ -524,6 +690,8 @@ class VirtualJobManager:
                 job.returncode = rc
                 job.finished_at = time.monotonic()
                 job._done_event.set()
+            job._compact_after_finish()
+            self._prune_finished()
 
         t = threading.Thread(target=_supervisor, name=f"dysfunc-{job.job_id}", daemon=True)
         t.start()

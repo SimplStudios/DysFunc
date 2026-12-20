@@ -4,6 +4,26 @@ All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open
 
 ---
 
+## v3.6.9 — 2026-12-20
+**Cloudflare Workers AI Provider, Instant `/end_convo`, and Config Persistence Fix.**
+
+### Added
+- **Cloudflare Workers AI built-in provider**:
+  - Live newest-first model catalog via `GET /client/v4/accounts/{account_id}/ai/models/search?task=Text%20Generation&per_page=100` (with context window / tools / beta badges).
+  - OpenAI-compatible chat + tool calling via `POST /client/v4/accounts/{account_id}/ai/v1/chat/completions`.
+  - Supports **Account ID** (`CLOUDFLARE_ACCOUNT_ID`), **scoped API Token(s)** with comma-separated multi-key rotation (`CLOUDFLARE_API_TOKEN`), and optional **AI Gateway ID** (`CLOUDFLARE_GATEWAY_ID` → `cf-aig-gateway-id` header).
+  - Guided setup helper & **`/cloudflare`** (`/cf`) slash command linking directly to the Workers AI dashboard template token (`dash.cloudflare.com/?to=/:account/ai/workers-ai`) and custom scoped token guide (`Workers AI - Read` + `Edit`, no Global API Key needed).
+  - Friendly `missing_account_id` error diagnosis if Account ID is blank.
+- **`/end_convo` slash command** (alias `/end`): ends the AI conversation immediately; if background command processes are still running, warns you first and stops them cleanly when confirmed.
+- **Clickable API key links**: full `https://` links for Cohere, Google Gemini, Groq, OpenRouter, Cloudflare Workers AI, and Tavily shown in `/provider`, `/keys`, **Where to get API keys**, `README.md`, and `docs/AI_GUIDE.md`.
+
+### Improved (Performance & RAM)
+- **Silent command RAM & speed optimization** (all functionality, `/jobs`, `PREFERENCES.md`, and `MEMORY.md` preserved): switched `VirtualJob` buffers to O(1) `collections.deque` ring buffers with running byte counters, live disk streaming for `save_output_to`, automatic post-finish buffer compaction & secret clearing, explicit subprocess pipe closing (eliminating FD leaks), capped finished-job history (40 recent jobs; running jobs never dropped), fast tail-only `shape_output()`, bounded thought history (50 recent items), and `mtime+size` caching for `PREFERENCES.md`, `MEMORY.md`, and `PROVIDERS.md`.
+
+### Fixed
+- **Config persistence for `tavily_api_key`**: declared `tavily_api_key` as a proper dataclass field on `DysFuncConfig` so `asdict()` saves it reliably alongside `cloudflare_account_id` and `cloudflare_gateway_id`.
+- Guarded `os.geteuid()` in `custom_providers.py` for Windows safety.
+
 ## v3.5.9 — 2026-12-20
 **Fixed Mid-Session Auto-Update `ImportError`, Cleaner Startup Banner, and Natural Copy.**
 

@@ -1,8 +1,8 @@
 # DysFunction AI Agent Guide
 
-**DysFunction AI** (v3.5.9, by **SimplStudios**) is a conversational, tool-using terminal agent built right into DysFunction — a **free, open-source alternative to Claude Code / Claude Cowork** for **Linux, macOS, and Windows**, with zero extra pip packages required.
+**DysFunction AI** (v3.6.9, by **SimplStudios**) is a conversational, tool-using terminal agent built right into DysFunction — a **free, open-source alternative to Claude Code / Claude Cowork** for **Linux, macOS, and Windows**, with zero extra pip packages required.
 
-It supports **Cohere**, **Google Gemini**, **Groq**, **OpenRouter**, and **any custom OpenAI-compatible provider** (Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek, etc.) with **live newest-first model fetching**, **Tavily web search + site inspection**, **virtual computer background jobs + seamless `sudo` passthrough**, **smart API error diagnosis**, and **automatic API key rotation**.
+It supports **Cohere**, **Google Gemini**, **Groq**, **OpenRouter**, **Cloudflare Workers AI**, and **any custom OpenAI-compatible provider** (Ollama, LM Studio, vLLM, Mistral, Together, DeepSeek, etc.) with **live newest-first model fetching**, **Tavily web search + site inspection**, **virtual computer background jobs + seamless `sudo` passthrough**, **smart API error diagnosis**, and **automatic API key rotation**.
 
 ---
 
@@ -22,13 +22,16 @@ dysfunc ai "scaffold a python script and add a README"
 
 DysFunc **never hardcodes stale model lists**. Whenever you open `/model` (or `dysfunc settings` → **Model Selector**), it queries the provider's live API and caches results in `~/.config/dysfunc/models_cache.json` for offline fallback.
 
-| Provider | Chat Endpoint | Live Models Endpoint | Env Variable |
-| --- | --- | --- | --- |
-| **Cohere** | `https://api.cohere.com/v2/chat` | `https://api.cohere.com/v1/models?endpoint=chat` | `COHERE_API_KEY` |
-| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` | `https://generativelanguage.googleapis.com/v1beta/models` | `GEMINI_API_KEY` |
-| **Groq** | `https://api.groq.com/openai/v1/chat/completions` | `https://api.groq.com/openai/v1/models` | `GROQ_API_KEY` |
-| **OpenRouter** | `https://openrouter.ai/api/v1/chat/completions` | `https://openrouter.ai/api/v1/models` *(free models bubbled to top!)* | `OPENROUTER_API_KEY` |
-| **Custom (`.md`)** | `{base_url}/chat/completions` | `{base_url}/models` | `env_key` in `PROVIDERS.md` |
+| Provider | Chat Endpoint | Live Models Endpoint | Env Variable | Get API Key |
+| --- | --- | --- | --- | --- |
+| **Cohere** | `https://api.cohere.com/v2/chat` | `https://api.cohere.com/v1/models?endpoint=chat` | `COHERE_API_KEY` | https://dashboard.cohere.com/api-keys |
+| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` | `https://generativelanguage.googleapis.com/v1beta/models` | `GEMINI_API_KEY` | https://aistudio.google.com/apikey |
+| **Groq** | `https://api.groq.com/openai/v1/chat/completions` | `https://api.groq.com/openai/v1/models` | `GROQ_API_KEY` | https://console.groq.com/keys |
+| **OpenRouter** | `https://openrouter.ai/api/v1/chat/completions` | `https://openrouter.ai/api/v1/models` *(free models bubbled to top!)* | `OPENROUTER_API_KEY` | https://openrouter.ai/keys |
+| **Cloudflare Workers AI** | `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions` | `.../accounts/{account_id}/ai/models/search?task=Text%20Generation&per_page=100` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, optional `CLOUDFLARE_GATEWAY_ID` | https://dash.cloudflare.com/?to=/:account/ai/workers-ai |
+| **Custom (`.md`)** | `{base_url}/chat/completions` | `{base_url}/models` | `env_key` in `PROVIDERS.md` | Provider's dashboard |
+
+- **Cloudflare Workers AI setup:** Run `/cloudflare` (or pick Cloudflare in `/provider`). Fastest route: open `https://dash.cloudflare.com/?to=/:account/ai/workers-ai` → **Use REST API** → **Create a Workers AI API Token** → copy your **Account ID** and **API Token** (shown once!). For a custom token, grant `Workers AI - Read` + `Workers AI - Edit` at `https://dash.cloudflare.com/profile/api-tokens` (leave Client IP Filtering & TTL blank for no restrictions) instead of using the Global API Key. Docs: `https://developers.cloudflare.com/workers-ai/get-started/rest-api/`, `https://developers.cloudflare.com/workers-ai/models/`, and `https://developers.cloudflare.com/ai-gateway/tutorials/create-first-aig-workers/`.
 
 - **Searchable model picker:** Narrow down huge lists (like OpenRouter's 200+ models) by keyword, refresh live anytime, or type a custom model ID.
 - **Custom providers tutorial:** See [`docs/CUSTOM_PROVIDERS.md`](CUSTOM_PROVIDERS.md) to add Ollama, LM Studio, Mistral, Together, DeepSeek, vLLM, or any OpenAI-compatible server via `~/.config/dysfunc/PROVIDERS.md`.
@@ -101,7 +104,8 @@ By default, each thought renders as a sleek one-line toggle (no cluttered boxes)
 
 ## 5. Slash Commands Inside AI Chat
 
-- `/provider` — Switch provider (`Cohere`, `Gemini`, `Groq`, `OpenRouter`, or custom `.md`)
+- `/provider` — Switch provider (`Cohere`, `Gemini`, `Groq`, `OpenRouter`, `Cloudflare`, or custom `.md`)
+- `/cloudflare` (alias `/cf`) — Set Cloudflare Account ID, scoped API Token & optional AI Gateway ID
 - `/keys` — Manage API key ring, add comma-separated keys & rotate manually
 - `/model` — Fetch & search live models from the active provider
 - `/think [compact|stream|expanded|off|N|all]` — Switch thinking mode or inspect thought #N
@@ -110,4 +114,5 @@ By default, each thought renders as a sleek one-line toggle (no cluttered boxes)
 - `/skills` — List built-in and custom `~/.config/dysfunc/skills/*.md` skills
 - `/undo` / `/redo` — Roll back or re-apply last run (shows previous → current file sizes)
 - `/permissions` — Toggle `Open`, `Read`, `Write`, `Admin` live
+- `/end_convo` (alias `/end`) — End the conversation immediately (warns & stops any running command processes first)
 - `/settings` / `/clear` / `/help` / `/exit`
