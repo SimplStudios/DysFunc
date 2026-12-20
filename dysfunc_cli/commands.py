@@ -1120,6 +1120,7 @@ def cmd_settings(argv: list[str], style: Style) -> int:
     from .ai_agent import configure_ai_interactive
     from .config import load_config
     cfg = load_config()
+    cfg.auto_save_active_key()
     configure_ai_interactive(cfg, style)
     return 0
 

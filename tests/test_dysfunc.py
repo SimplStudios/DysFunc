@@ -871,7 +871,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("3.6.9", buf_v.getvalue())
+            self.assertIn("3.7.9", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1972,7 +1972,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.web_search import inspect_site, provider_has_native_search, tavily_search
 
         # 1. Version, brand, CLI command name, CHANGELOG.md & install.ps1
-        self.assertEqual(__version__, "3.6.9")
+        self.assertEqual(__version__, "3.7.9")
         self.assertEqual(__app_name__, "DysFunction")
         self.assertEqual(__cli_name__, "dysfunc")
         self.assertEqual(__author__, "SimplStudios")
@@ -2190,7 +2190,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.utils import sanitize_filename
 
         # 1. Version bump, removed sweep/ytdlp/dl commands, docs & trust notice
-        self.assertEqual(__version__, "3.6.9")
+        self.assertEqual(__version__, "3.7.9")
         self.assertIn("go", SUBCOMMANDS)
         self.assertNotIn("sweep", SUBCOMMANDS)
         self.assertNotIn("ytdlp", SUBCOMMANDS)
@@ -2312,7 +2312,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
         from dysfunc_cli.memory import format_memory_context
 
-        self.assertEqual(__version__, "3.6.9")
+        self.assertEqual(__version__, "3.7.9")
         cfg = DysFuncConfig(
             default_workspace=str(self.tmp),
             permissions=AIPermissions(open=True, read=True, write=True, admin=False),
@@ -2328,11 +2328,11 @@ class DysFuncTests(unittest.TestCase):
         # 2. AI can read changelog & tutorial
         r_cl, _ = execute_tool("read_docs", {"doc": "changelog", "max_lines": 40}, cfg)
         self.assertTrue(r_cl["ok"], r_cl)
-        self.assertIn("v3.6.9", r_cl["content"])
+        self.assertIn("v3.7.9", r_cl["content"])
 
         r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "max_lines": 20}, cfg)
         self.assertTrue(r_tut["ok"], r_tut)
-        self.assertIn("3.6.9", r_tut["content"])
+        self.assertIn("3.7.9", r_tut["content"])
 
         # 3. AI reading README gets disclaimer/trust footer stripped
         r_rm, _ = execute_tool("read_docs", {"doc": "readme", "max_lines": 200}, cfg)
@@ -2446,7 +2446,7 @@ class DysFuncTests(unittest.TestCase):
         )
 
         # 1. Version & registry check
-        self.assertEqual(__version__, "3.6.9")
+        self.assertEqual(__version__, "3.7.9")
         self.assertIn("cloudflare", BUILTIN_PROVIDERS)
         self.assertIn("cloudflare", DEFAULT_PROVIDER_ORDER)
         self.assertEqual(BUILTIN_PROVIDERS["cloudflare"]["env_key"], "CLOUDFLARE_API_TOKEN")
@@ -2722,6 +2722,177 @@ class DysFuncTests(unittest.TestCase):
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
             else:
                 os.environ["DYSFUNC_CONFIG_DIR"] = old_cfg_env
+
+    def test_cloudflare_token_detection_and_first_turn_memory_prefs(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from dysfunc_cli.ai_agent import (
+            _configure_cloudflare_interactive,
+            build_system_prompt,
+            run_ai_turn,
+            select_model_interactive,
+        )
+        from dysfunc_cli.ai_providers import _classify_http_error, format_error_diagnosis
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.config import (
+            DysFuncConfig,
+            clean_api_key_token,
+            clean_config_value,
+            is_cloudflare_global_key,
+            looks_like_cloudflare_token,
+            save_config,
+        )
+
+        # 1. Sanitizer strips ANSI escapes, control chars, quotes & Bearer prefix
+        self.assertEqual(clean_config_value("\x1b[200~99dc6cabc123\r\x1b[201~"), "99dc6cabc123")
+        self.assertEqual(clean_api_key_token('"Bearer cfat_exampletoken1234567890"'), "cfat_exampletoken1234567890")
+
+        # 2. Token vs 32-hex Account ID detection
+        acct_hex = "99dc6c0000000000000000000000d5ed"
+        self.assertFalse(looks_like_cloudflare_token(acct_hex))
+        self.assertTrue(looks_like_cloudflare_token("cfut_fake_user_token_1234567890"))
+        self.assertTrue(looks_like_cloudflare_token("cfat_fake_acct_token_1234567890"))
+        self.assertTrue(looks_like_cloudflare_token("cfk_fake_global_key_1234567890"))
+        self.assertTrue(is_cloudflare_global_key("cfk_fake_global_key_1234567890"))
+        self.assertFalse(is_cloudflare_global_key("cfut_fake_user_token_1234567890"))
+
+        # 3. Cloudflare HTTP 401 code 10000 diagnosis mentions scoped token vs cfk_
+        err = _classify_http_error(
+            401,
+            '{"success":false,"errors":[{"code":10000,"message":"Authentication error"}],"messages":[],"result":null}',
+            "Unauthorized",
+        )
+        title, cause, sug = format_error_diagnosis(err)
+        self.assertIn("401", title)
+        self.assertIn("cfk_", cause)
+        self.assertIn("/cloudflare", sug)
+
+        # 4. Env var aliases + make_active + rejecting pasted token inside Account/Gateway prompts
+        old_env = {
+            k: os.environ.get(k)
+            for k in (
+                "DYSFUNC_CONFIG_DIR",
+                "CLOUDFLARE_API_TOKEN",
+                "CF_API_TOKEN",
+                "CLOUDFLARE_ACCOUNT_ID",
+                "CF_ACCOUNT_ID",
+                "CLOUDFLARE_GATEWAY_ID",
+                "CF_GATEWAY_ID",
+            )
+        }
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(self.tmp / "cfg_cf_fix")
+        os.environ.pop("CLOUDFLARE_API_TOKEN", None)
+        os.environ.pop("CLOUDFLARE_ACCOUNT_ID", None)
+        os.environ.pop("CLOUDFLARE_GATEWAY_ID", None)
+        os.environ["CF_API_TOKEN"] = "Bearer cfat_from_alias_111"
+        os.environ["CF_ACCOUNT_ID"] = acct_hex
+        os.environ["CF_GATEWAY_ID"] = "cfk_should_not_save_as_gw_999"
+        try:
+            cfg = DysFuncConfig(provider="cloudflare")
+            self.assertTrue(cfg.auto_save_active_key())
+            self.assertEqual(cfg.keys_for("cloudflare"), ["cfat_from_alias_111"])
+            self.assertEqual(cfg.active_cloudflare_account_id(), acct_hex)
+            self.assertEqual(cfg.active_cloudflare_gateway_id(), "")
+
+            # Newly added token becomes active when make_active=True
+            cfg.add_api_keys("cloudflare", "cfut_new_good_222", make_active=True)
+            self.assertEqual(cfg.active_key_for("cloudflare"), "cfut_new_good_222")
+
+            # _configure_cloudflare_interactive blocks pasted tokens from Account ID & Gateway ID
+            buf = io.StringIO()
+            text_inputs = iter(["cfk_wrong_acct_token", "cfk_wrong_gw_token"])
+            with patch("dysfunc_cli.ai_agent._prompt_text", side_effect=lambda *a, **k: next(text_inputs)), patch(
+                "dysfunc_cli.ai_agent._prompt_secret", return_value=""
+            ), redirect_stdout(buf):
+                _configure_cloudflare_interactive(cfg, Style(enabled=False))
+            out = buf.getvalue()
+            self.assertEqual(cfg.cloudflare_account_id, acct_hex)
+            self.assertEqual(cfg.cloudflare_gateway_id, "")
+            self.assertIn("not an Account ID", out)
+            self.assertIn("not an AI Gateway ID", out)
+            self.assertIn("Global API Keys", out)
+
+            # 5. select_model_interactive rotates past a 401 token to a working backup token
+            cfg.api_keys["cloudflare"] = ["cfut_bad_000", "cfut_good_999"]
+            cfg.active_key_index["cloudflare"] = 0
+            save_config(cfg)
+            seen_auth: list[str] = []
+
+            def fake_get(url: str, headers: dict[str, str], timeout: float) -> dict[str, object]:
+                seen_auth.append(headers.get("Authorization", ""))
+                if headers.get("Authorization") == "Bearer cfut_bad_000":
+                    raise _classify_http_error(401, '{"errors":[{"code":10000,"message":"Authentication error"}]}', "Unauthorized")
+                return {"success": True, "result": [{"name": "@cf/meta/llama-3.1-8b-instruct"}]}
+
+            with patch("dysfunc_cli.ai_agent.select_menu", return_value=None), redirect_stdout(io.StringIO()):
+                select_model_interactive(cfg, Style(enabled=False), http_get=fake_get)
+            self.assertEqual(seen_auth, ["Bearer cfut_bad_000", "Bearer cfut_good_999"])
+            self.assertEqual(cfg.active_key_index["cloudflare"], 1)
+
+            # 6. First-turn prompt requires read_preferences() and read_memory() once before replying, then clears on turn 2
+            sp = build_system_prompt(cfg, self.tmp)
+            self.assertIn("read_preferences()", sp)
+            self.assertIn("read_memory()", sp)
+            self.assertIn("FIRST CHAT TURN", sp)
+
+            cfg.set_model_for("cloudflare", "@cf/meta/llama-3.1-8b-instruct")
+            oai_msgs: list[dict[str, object]] = []
+            seen_system_prompts: list[str] = []
+
+            def fake_post(url: str, headers: dict[str, str], payload: dict[str, object], timeout: float) -> dict[str, object]:
+                msgs = payload.get("messages", [])
+                if isinstance(msgs, list) and msgs:
+                    seen_system_prompts.append(str(msgs[0].get("content", "")))
+                return {"choices": [{"message": {"content": "ok"}}]}
+
+            with redirect_stdout(io.StringIO()):
+                run_ai_turn(cfg, self.tmp, "hey", [], [], Style(enabled=False), http_post=fake_post, openai_messages=oai_msgs)
+                run_ai_turn(cfg, self.tmp, "next", [], [], Style(enabled=False), http_post=fake_post, openai_messages=oai_msgs)
+            self.assertIn("FIRST TURN REQUIREMENT", seen_system_prompts[0])
+            self.assertNotIn("FIRST TURN REQUIREMENT", seen_system_prompts[1])
+
+            # 7. Stale token-shaped saved IDs are ignored in requests, keys_for cleans Bearer, and run_ai_turn rotates past 401
+            cfg_stale = DysFuncConfig(
+                provider="cloudflare",
+                cloudflare_account_id="cfk_stale_saved_acct",
+                cloudflare_gateway_id="cfk_stale_saved_gw",
+            )
+            cfg_stale.api_keys["cloudflare"] = ["Bearer cfut_bad_turn_1", "Bearer cfut_good_turn_2"]
+            cfg_stale.active_key_index["cloudflare"] = 0
+            cfg_stale.set_model_for("cloudflare", "@cf/meta/llama-3.1-8b-instruct")
+            self.assertEqual(cfg_stale.active_cloudflare_account_id(), acct_hex)  # falls back safely to CF_ACCOUNT_ID
+            self.assertEqual(cfg_stale.active_cloudflare_gateway_id(), "")  # ignores stale cfk_ and env cfk_
+            self.assertEqual(cfg_stale.keys_for("cloudflare"), ["cfut_bad_turn_1", "cfut_good_turn_2"])
+
+            buf_stale = io.StringIO()
+            with patch("dysfunc_cli.ai_agent._prompt_text", side_effect=["", ""]), patch(
+                "dysfunc_cli.ai_agent._prompt_secret", return_value=""
+            ), redirect_stdout(buf_stale):
+                _configure_cloudflare_interactive(cfg_stale, Style(enabled=False))
+            self.assertIn("ignored in requests", buf_stale.getvalue())
+
+            seen_turn_auth: list[str] = []
+
+            def fake_post_rot(url: str, headers: dict[str, str], payload: dict[str, object], timeout: float) -> dict[str, object]:
+                seen_turn_auth.append(headers.get("Authorization", ""))
+                self.assertNotIn("cf-aig-gateway-id", headers)
+                if headers.get("Authorization") == "Bearer cfut_bad_turn_1":
+                    raise _classify_http_error(401, '{"errors":[{"code":10000,"message":"Authentication error"}]}', "Unauthorized")
+                return {"choices": [{"message": {"content": "rotated ok"}}]}
+
+            with redirect_stdout(io.StringIO()):
+                reply, _ = run_ai_turn(cfg_stale, self.tmp, "hi", [], [], Style(enabled=False), http_post=fake_post_rot, openai_messages=[])
+            self.assertEqual(reply, "rotated ok")
+            self.assertEqual(seen_turn_auth, ["Bearer cfut_bad_turn_1", "Bearer cfut_good_turn_2"])
+            self.assertEqual(cfg_stale.active_key_index["cloudflare"], 1)
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 if __name__ == "__main__":

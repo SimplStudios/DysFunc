@@ -2,7 +2,23 @@
 
 All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open-source file organizer and alternative to Claude Code / Claude Cowork.
 
+> **Versioning:** `MAJOR.MID.SMALL` — first digit for big updates, middle digit for mid updates, last digit for small updates.
+
 ---
+
+## v3.7.9 — 2026-12-20
+**Cloudflare Token Detection Fixes, First-Turn Memory & Preferences Check, and Updated README.**
+
+### Fixed
+- **Cloudflare Workers AI token detection & setup validation**:
+  - Added environment variable aliases (`CF_API_TOKEN`, `CLOUDFLARE_TOKEN`, `CLOUDFLARE_AI_TOKEN`, `CF_ACCOUNT_ID`, `CF_GATEWAY_ID`, `CLOUDFLARE_AI_GATEWAY_ID`).
+  - Sanitized pasted tokens and IDs (stripping ANSI escapes, control characters, surrounding quotes, and leading `Bearer ` prefixes) and fixed the stale `keep ]` gateway prompt.
+  - Guarded Account ID and AI Gateway ID prompts and env fallbacks against token-shaped values and warned when a `cfk_` Global API Key is entered instead of a scoped Workers AI API Token (`Workers AI - Read + Edit`).
+  - Activated newly added keys immediately (`make_active=True`), called `auto_save_active_key()` when opening Settings/Model Selector/Cloudflare setup, rotated past `401`/`403` keys when fetching live models, and improved HTTP 401 `code: 10000` troubleshooting guidance.
+
+### Improved
+- **First-turn AI context check**: instructed the AI agent to always read `PREFERENCES.md` (`read_preferences()`) and `MEMORY.md` (`read_memory()`) once on the first message of a new chat session before replying (without repeating on later turns).
+- **Updated README intro**: refreshed the opening description in a natural, straightforward voice while keeping all install and uninstall commands intact.
 
 ## v3.6.9 — 2026-12-20
 **Cloudflare Workers AI Provider, Instant `/end_convo`, and Config Persistence Fix.**

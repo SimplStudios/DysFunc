@@ -40,8 +40,12 @@ from .config import (
     RETENTION_PRESETS,
     THINKING_MODES,
     DysFuncConfig,
+    clean_api_key_token,
+    clean_config_value,
+    is_cloudflare_global_key,
     load_config,
     load_models_cache,
+    looks_like_cloudflare_token,
     mask_key,
     provider_auth_required,
     provider_base_url,
@@ -125,6 +129,7 @@ def build_system_prompt(cfg: DysFuncConfig, cwd: Path) -> str:
         f"- write_file / batch_create_files / edit_file / patch_file / replace_in_files / archive_files / extract_archive / edit_metadata / folder_tree / compare_folders / diff_files / organize_files / restore_undo / redo_last_undo / inspect_receipt.\n"
         f"- update_memory(content=..., mode='append'|'replace', scope='global'|'workspace') | update_preferences(content=..., mode='append'|'replace').\n\n"
         f"Working Rules:\n"
+        f"0. FIRST CHAT TURN (ONCE BEFORE SPEAKING): On the very first message of a new chat session, ALWAYS call `read_preferences()` and `read_memory()` once before saying anything to the user so you honor their latest tone, rules, and saved context. Do NOT repeat those calls on later turns unless asked or after updating them.\n"
         f"1. Be cooperative, inspect first, execute cleanly, report exact numbers (prev→new sizes when editing/moving).\n"
         f"2. Refer to `MEMORY.md`, `PREFERENCES.md`, skills, docs, and your built-in tools naturally as your **project files**. Constantly update `MEMORY.md` (`update_memory`) with useful facts (OS, folders, habits, projects, cleanups) and update `PREFERENCES.md` (`update_preferences`) immediately whenever the user says how they want you to act or talk.\n"
         f"3. Treat system files with EXTREME care even when Admin is ON (inspect first, surgical edits, confirm risky/irreversible changes). On regular user folders, stay relaxed and helpful — never bring up unprompted legal warnings or disclaimers.\n"
@@ -805,9 +810,13 @@ def manage_keys_interactive(cfg: DysFuncConfig, style: Style, provider_id: str |
         if picked.key == "add":
             raw = _prompt_secret(f"  Paste {pname} key(s) (hidden; comma-separate for rotation, Enter to cancel): ")
             if raw:
-                added = cfg.add_api_keys(pid, raw)
+                added = cfg.add_api_keys(pid, raw, make_active=True)
                 save_config(cfg)
-                print(f"  {style.bright_green('✓')} Added {added} new key(s) to {pname} (chmod 0600).")
+                if pid == "cloudflare" and any(is_cloudflare_global_key(k) for k in raw.replace("\n", ",").split(",")):
+                    _warn_cf_global_key(style)
+                cur_i = cfg.key_index_for(pid) + 1
+                active_mask = mask_key(cfg.active_key_for(pid))
+                print(f"  {style.bright_green('✓')} Added {added} new key(s) to {pname} · active #{cur_i} ({active_mask}) (chmod 0600).")
         elif picked.key == "rotate":
             rot = cfg.rotate_api_key(pid)
             if rot:
@@ -833,16 +842,47 @@ def manage_keys_interactive(cfg: DysFuncConfig, style: Style, provider_id: str |
                 print(f"  {style.bright_green('✓')} Cleared {pname} keys.")
 
 
+def _warn_cf_global_key(style: Style) -> None:
+    print(
+        f"  {style.bright_yellow('!')} Note: tokens starting with {style.bold('cfk_')} are Cloudflare "
+        f"{style.bold('Global API Keys')}, not scoped Workers AI API Tokens."
+    )
+    print(
+        f"    {style.dim('Workers AI Bearer auth usually rejects cfk_ with HTTP 401 (code 10000). ')}"
+        f"{style.dim('Create a scoped Workers AI token (Workers AI - Read + Edit) instead.')}"
+    )
+
+
 def _configure_cloudflare_interactive(cfg: DysFuncConfig, style: Style) -> None:
     """Smooth guided setup for Cloudflare Workers AI (Account ID + scoped API Token + optional AI Gateway ID)."""
-    cur_acct = cfg.active_cloudflare_account_id()
-    cur_gw = cfg.active_cloudflare_gateway_id()
+    if cfg.auto_save_active_key():
+        print(f"  {style.bright_green('✓')} Detected Cloudflare setting(s) from environment variables.")
+
+    raw_acct = clean_config_value(cfg.cloudflare_account_id)
+    raw_gw = clean_config_value(cfg.cloudflare_gateway_id)
+    cur_acct = clean_config_value(cfg.active_cloudflare_account_id())
+    cur_gw = clean_config_value(cfg.active_cloudflare_gateway_id())
     cur_keys = cfg.keys_for("cloudflare")
     acct_lbl = cur_acct[:6] + "…" + cur_acct[-4:] if len(cur_acct) > 10 else (cur_acct or "not set")
-    gw_lbl = cur_gw or "none (optional)"
-    key_lbl = f"{len(cur_keys)} token(s)" if cur_keys else "not set"
+    gw_lbl = cur_gw if cur_gw else "none (optional)"
+    key_lbl = (
+        f"{len(cur_keys)} token(s), active #{cfg.key_index_for('cloudflare') + 1} ({mask_key(cfg.active_key_for('cloudflare'))})"
+        if cur_keys
+        else "not set"
+    )
 
-    print(render_section_header(style, "Cloudflare Workers AI Setup", f"acct: {acct_lbl} · tokens: {key_lbl} · gateway: {gw_lbl}"))
+    print(render_section_header(style, "Cloudflare Workers AI Setup", f"acct: {acct_lbl} · tokens: {len(cur_keys) if cur_keys else 'not set'} · gateway: {gw_lbl}"))
+    if raw_acct and looks_like_cloudflare_token(raw_acct):
+        print(f"  {style.bright_yellow('!')} Your saved Account ID looks like a pasted API token (ignored in requests) — please enter your 32-char hex Account ID below.")
+        if is_cloudflare_global_key(raw_acct):
+            _warn_cf_global_key(style)
+    if raw_gw and looks_like_cloudflare_token(raw_gw):
+        print(f"  {style.bright_yellow('!')} Your saved AI Gateway ID looks like a pasted API token (ignored in requests) — type '-' below to clear it.")
+        if is_cloudflare_global_key(raw_gw):
+            _warn_cf_global_key(style)
+    if cur_keys and is_cloudflare_global_key(cfg.active_key_for("cloudflare")):
+        _warn_cf_global_key(style)
+
     print(f"  {style.bold('Fastest route (template token):')}")
     print(f"    {style.cyan('https://dash.cloudflare.com/?to=/:account/ai/workers-ai')}")
     print(f"    {style.dim('Use REST API → Create a Workers AI API Token → copy Account ID & Token (shown once!).')}")
@@ -855,29 +895,67 @@ def _configure_cloudflare_interactive(cfg: DysFuncConfig, style: Style) -> None:
     if cur_acct:
         acct_prompt += f" [{acct_lbl}, Enter to keep]"
     acct_prompt += ": "
-    new_acct = _prompt_text(acct_prompt)
+    new_acct = clean_config_value(_prompt_text(acct_prompt))
     if new_acct:
-        cfg.cloudflare_account_id = new_acct.strip()
-        save_config(cfg)
-        print(f"  {style.bright_green('✓')} Saved Cloudflare Account ID.")
+        if looks_like_cloudflare_token(new_acct):
+            print(f"  {style.bright_yellow('!')} That looks like a Cloudflare API token, not an Account ID — not saved to Account ID.")
+            if is_cloudflare_global_key(new_acct):
+                _warn_cf_global_key(style)
+            elif confirm("Save that value as your Workers AI API Token instead?", style, default=True):
+                added = cfg.add_api_keys("cloudflare", new_acct, make_active=True)
+                save_config(cfg)
+                print(
+                    f"  {style.bright_green('✓')} Saved token ({mask_key(cfg.active_key_for('cloudflare'))}, "
+                    f"+{added} new, active #{cfg.key_index_for('cloudflare') + 1})."
+                )
+        else:
+            cfg.cloudflare_account_id = new_acct
+            save_config(cfg)
+            print(f"  {style.bright_green('✓')} Saved Cloudflare Account ID.")
 
-    tok_prompt = "  Paste Workers AI API Token(s) (hidden; comma-separate for rotation, Enter to keep/skip): "
+    cur_keys = cfg.keys_for("cloudflare")
+    key_lbl = (
+        f"{len(cur_keys)} token(s), active #{cfg.key_index_for('cloudflare') + 1} ({mask_key(cfg.active_key_for('cloudflare'))})"
+        if cur_keys
+        else "not set"
+    )
+    tok_prompt = f"  Paste Workers AI API Token(s) [{key_lbl}] (hidden; comma-separate for rotation, Enter to keep/skip): "
     raw_tok = _prompt_secret(tok_prompt)
     if raw_tok:
-        added = cfg.add_api_keys("cloudflare", raw_tok)
+        cleaned_toks = [clean_api_key_token(p) for p in raw_tok.replace("\n", ",").split(",") if clean_api_key_token(p)]
+        if any(is_cloudflare_global_key(t) for t in cleaned_toks):
+            _warn_cf_global_key(style)
+        added = cfg.add_api_keys("cloudflare", ",".join(cleaned_toks), make_active=True)
         save_config(cfg)
-        print(f"  {style.bright_green('✓')} Added {added} Cloudflare API token(s) (chmod 0600).")
+        active_tok = cfg.active_key_for("cloudflare")
+        active_num = cfg.key_index_for("cloudflare") + 1
+        print(
+            f"  {style.bright_green('✓')} Added {added} Cloudflare API token(s) · "
+            f"active #{active_num} ({mask_key(active_tok)}) (chmod 0600)."
+        )
 
-    gw_prompt = f"  {style.cyan('›')} Optional AI Gateway ID (Enter to keep [{gw_lbl}], '-' to clear): "
-    new_gw = _prompt_text(gw_prompt)
+    gw_prompt = f"  {style.cyan('›')} Optional AI Gateway ID [{gw_lbl}] (Enter to keep, '-' to clear): "
+    new_gw = clean_config_value(_prompt_text(gw_prompt))
     if new_gw == "-":
         cfg.cloudflare_gateway_id = ""
         save_config(cfg)
         print(f"  {style.bright_green('✓')} Cleared AI Gateway ID.")
     elif new_gw:
-        cfg.cloudflare_gateway_id = new_gw.strip()
-        save_config(cfg)
-        print(f"  {style.bright_green('✓')} Saved AI Gateway ID ({cfg.cloudflare_gateway_id}).")
+        if looks_like_cloudflare_token(new_gw):
+            print(f"  {style.bright_yellow('!')} That looks like a Cloudflare API token, not an AI Gateway ID — not saved to Gateway ID.")
+            if is_cloudflare_global_key(new_gw):
+                _warn_cf_global_key(style)
+            elif confirm("Save that value as your Workers AI API Token instead?", style, default=True):
+                added = cfg.add_api_keys("cloudflare", new_gw, make_active=True)
+                save_config(cfg)
+                print(
+                    f"  {style.bright_green('✓')} Saved token ({mask_key(cfg.active_key_for('cloudflare'))}, "
+                    f"+{added} new, active #{cfg.key_index_for('cloudflare') + 1})."
+                )
+        else:
+            cfg.cloudflare_gateway_id = new_gw
+            save_config(cfg)
+            print(f"  {style.bright_green('✓')} Saved AI Gateway ID ({cfg.cloudflare_gateway_id}).")
 
 
 def select_provider_interactive(cfg: DysFuncConfig, style: Style) -> None:
@@ -954,6 +1032,7 @@ def select_model_interactive(
     http_get: HttpGetFn = default_http_get,
 ) -> None:
     """Fetch LIVE models from the active provider API (no hardcoded stale lists) with search & offline cache."""
+    cfg.auto_save_active_key()
     pid = cfg.provider.lower()
     cmap = load_custom_providers()
     pname = provider_display_name(pid, custom_map=cmap)
@@ -988,25 +1067,44 @@ def select_model_interactive(
         return
 
     with Spinner(f"Fetching live models from {pname}...", style=style):
-        try:
-            models = fetch_models(
-                pid,
-                api_key=api_key,
-                base_url=base_url,
-                http_get=http_get,
-                account_id=cf_acct,
-                gateway_id=cf_gw,
-            )
-            if models:
-                save_models_cache(pid, models)
-        except ProviderError as exc:
+        last_exc: ProviderError | None = None
+        all_keys = cfg.keys_for(pid)
+        tried: set[str] = set()
+        while True:
+            try:
+                if api_key:
+                    tried.add(api_key)
+                models = fetch_models(
+                    pid,
+                    api_key=api_key,
+                    base_url=base_url,
+                    http_get=http_get,
+                    account_id=cf_acct,
+                    gateway_id=cf_gw,
+                )
+                if models:
+                    save_models_cache(pid, models)
+                last_exc = None
+                break
+            except ProviderError as exc:
+                last_exc = exc
+                if exc.status_code in (401, 403) and len(all_keys) > 1:
+                    rotated = cfg.rotate_api_key(pid, exhausted_keys=tried)
+                    if rotated is not None:
+                        api_key, _old_i, _new_i = rotated
+                        continue
+                break
+        if last_exc is not None:
             cached = load_models_cache(pid)
             if cached:
                 models = cached
                 source_label = "cached (offline fallback)"
-                print(f"  {style.yellow('!')} Live fetch failed ({str(exc)[:90]}) — using {len(models)} cached model(s).")
+                print(f"  {style.yellow('!')} Live fetch failed ({str(last_exc)[:90]}) — using {len(models)} cached model(s).")
             else:
-                print(f"  {style.yellow('!')} Could not fetch live models from {pname}: {str(exc)[:120]}")
+                print(f"  {style.yellow('!')} Could not fetch live models from {pname}: {str(last_exc)[:120]}")
+                if pid == "cloudflare" and last_exc.status_code == 401:
+                    print(f"    {style.dim('Tip: ' + last_exc.cause)}")
+                    print(f"    {style.dim('Fix: ' + last_exc.suggestion)}")
 
     filter_q = ""
     while True:
@@ -1340,17 +1438,33 @@ def run_ai_turn(
     Returns (final_assistant_text, should_exit_chat).
     """
     cfg.auto_save_active_key()
-    system_prompt = build_system_prompt(cfg, cwd)
+    base_system_prompt = build_system_prompt(cfg, cwd)
     api_key = cfg.active_api_key()
     model = cfg.active_model()
     dialect = provider_dialect(cfg.provider)
     oai_msgs = openai_messages if openai_messages is not None else []
 
     if dialect == "cohere":
+        is_first_turn = not cohere_messages
+    elif dialect == "gemini":
+        is_first_turn = not gemini_contents
+    else:
+        is_first_turn = not oai_msgs
+
+    system_prompt = (
+        base_system_prompt
+        + "\nFIRST TURN REQUIREMENT: This is the first message of a new chat session. "
+        + "Before writing any reply to the user, call `read_preferences()` and `read_memory()` once right now "
+        + "(skip any you already called in this turn).\n"
+        if is_first_turn
+        else base_system_prompt
+    )
+
+    if dialect == "cohere":
         if not cohere_messages:
             cohere_messages.append({"role": "system", "content": system_prompt})
         else:
-            cohere_messages[0] = {"role": "system", "content": system_prompt}
+            cohere_messages[0] = {"role": "system", "content": base_system_prompt}
         cohere_messages.append({"role": "user", "content": user_text})
     elif dialect == "gemini":
         gemini_contents.append({"role": "user", "parts": [{"text": user_text}]})
@@ -1358,7 +1472,7 @@ def run_ai_turn(
         if not oai_msgs:
             oai_msgs.append({"role": "system", "content": system_prompt})
         else:
-            oai_msgs[0] = {"role": "system", "content": system_prompt}
+            oai_msgs[0] = {"role": "system", "content": base_system_prompt}
         oai_msgs.append({"role": "user", "content": user_text})
 
     should_exit = False
@@ -1410,6 +1524,20 @@ def run_ai_turn(
                     with streamer.pause_for_output():
                         print(
                             f"  {style.bright_yellow('↻')} Key #{old_i} hit rate/token limit — "
+                            f"switched to Key #{new_i} automatically."
+                        )
+                except ProviderError as exc:
+                    if exc.status_code not in (401, 403):
+                        raise
+                    if api_key:
+                        exhausted_keys.add(api_key)
+                    rotated = cfg.rotate_api_key(cfg.provider, exhausted_keys=exhausted_keys)
+                    if rotated is None:
+                        raise
+                    api_key, old_i, new_i = rotated
+                    with streamer.pause_for_output():
+                        print(
+                            f"  {style.bright_yellow('↻')} Key #{old_i} was rejected (HTTP {exc.status_code}) — "
                             f"switched to Key #{new_i} automatically."
                         )
 

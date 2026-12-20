@@ -1,15 +1,16 @@
 # DysFunction
 
-**v3.6.9** · Organize your digital life · Made by **SimplStudios**
+**v3.7.9** · Made by **SimplStudios**
 
-Zero external pip dependencies (pure Python 3.8+ stdlib). Built and optimized for **Linux, macOS, and Windows**.
-The official app name is **DysFunction**, and the terminal command stays short and snappy: **`dysfunc`**.
+DysFunction is a free, open-source alternative to Claude Code and Cowork!
+
+DysFunction turns a messy drive into a clean one in minutes. It hunts down duplicates, corrupted files, and junk, then sorts, renumbers, and renames everything so your files and folders finally behave. Prefer to just tell it what you want? Plug in any AI provider (Cohere, Gemini, Groq, OpenRouter, Cloudflare Workers AI, or a local Ollama) and let the built-in agent do the work for you. Every change is backed by one-command Undo/Redo, zero dependencies, and zero subscriptions, so you can run it on anything without fear of breaking a thing. It doesn't just organize your system — it organizes other systems too! Plug in any drive or device that mounts as a folder: USB sticks, SD cards, MP3 players, external drives — and get your files sorted in minutes. Take back your life with DysFunction.
 
 ---
 
 ## Install
 
-### Linux & macOS (one-liner)
+### Linux & macOS
 ```sh
 curl -fsSL https://raw.githubusercontent.com/SimplStudios/DysFunc/main/install.sh | sudo sh
 ```
@@ -33,10 +34,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## What's New in v3.6.9
-- **Cloudflare Workers AI Provider** — built-in support with guided setup (`/cloudflare`), live newest-first model fetching (`GET /accounts/{id}/ai/models/search`), OpenAI-compatible chat + tool calling, multi-token rotation (`CLOUDFLARE_API_TOKEN`), Account ID (`CLOUDFLARE_ACCOUNT_ID`), and optional **AI Gateway ID** (`CLOUDFLARE_GATEWAY_ID` → `cf-aig-gateway-id` header). Uses a scoped `Workers AI - Read` + `Edit` token (no Global API Key required!).
-- **Instant `/end_convo` Slash Command** — type `/end_convo` (or `/end`) in AI chat to end the conversation immediately without waiting for the AI or answering a confirmation prompt.
-- **Fixed `tavily_api_key` persistence** — declared `tavily_api_key` on `DysFuncConfig` so saving config preserves your Tavily key cleanly alongside Cloudflare settings.
+## What's New in v3.7.9
+- **Cloudflare Token Detection Fixes** — smarter setup validation that catches pasted `cfk_` Global API Keys, blocks token values from overwriting Account ID or AI Gateway ID, cleans quotes/`Bearer ` prefixes, checks `CF_*`/`CLOUDFLARE_*` env aliases, activates newly added tokens immediately, rotates past `401`/`403` keys when fetching live models, and explains HTTP 401 `code: 10000` errors clearly.
+- **First-Turn Memory & Preferences Check** — on the first message of a new chat, the AI checks `PREFERENCES.md` and `MEMORY.md` once before replying.
+- **Previously in v3.6.9**:
+  - **Cloudflare Workers AI Provider** — built-in support with guided setup (`/cloudflare`), live newest-first model fetching (`GET /accounts/{id}/ai/models/search`), OpenAI-compatible chat + tool calling, multi-token rotation (`CLOUDFLARE_API_TOKEN`), Account ID (`CLOUDFLARE_ACCOUNT_ID`), and optional **AI Gateway ID** (`CLOUDFLARE_GATEWAY_ID` → `cf-aig-gateway-id` header). Uses a scoped `Workers AI - Read` + `Edit` token (no Global API Key required!).
+  - **Instant `/end_convo` Slash Command** — type `/end_convo` (or `/end`) in AI chat to end the conversation immediately without waiting for the AI or answering a confirmation prompt.
+  - **Fixed `tavily_api_key` persistence** — declared `tavily_api_key` on `DysFuncConfig` so saving config preserves your Tavily key cleanly alongside Cloudflare settings.
 - **Previously in v3.5.9**: Fixed mid-session auto-update `ImportError`, cleaned startup banner (`Organize your digital life`), removed `"Have a wonderful day!"` from installers, and made wording more natural.
 - **AI Stays Warm & Focused** *(from v3.5.8)* — legal/disclaimer files remain excluded from AI context while `tutorial`, `changelog`, filtered `readme`, `ai_guide`, and `custom_providers` are readable via `read_docs`.
 - **AI Can Read Your Docs & Project Files** — `read_docs` now includes `changelog` and filtered `readme` alongside `tutorial`, `ai_guide`, and `custom_providers`. `MEMORY.md`, `PREFERENCES.md`, skills, docs, and built-in tools are now cleanly framed as the AI's **project files**.

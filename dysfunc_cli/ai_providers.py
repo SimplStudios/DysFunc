@@ -81,6 +81,18 @@ def _classify_http_error(code: int, body: str, reason: str) -> ProviderError:
             suggestion="Wait ~15–60 seconds, add a backup key with `/keys` for auto-rotation, or try `/think off`.",
         )
     if code == 401:
+        if "10000" in low and ("authentication error" in low or "cloudflare" in low):
+            return ProviderError(
+                msg,
+                status_code=401,
+                category="invalid_api_key",
+                cause=(
+                    "Cloudflare rejected the token (code 10000). This usually means a Global API Key (`cfk_...`) "
+                    "was used instead of a scoped Workers AI API Token (`cfut_...` / `cfat_...`), the token is "
+                    "missing `Workers AI - Read + Edit`, or the Account ID doesn't match."
+                ),
+                suggestion="Create a scoped Workers AI API Token and re-enter it via `/cloudflare` or `dysfunc settings` (and leave AI Gateway ID blank if unused).",
+            )
         return ProviderError(
             msg,
             status_code=401,

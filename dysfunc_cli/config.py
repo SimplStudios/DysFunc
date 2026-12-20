@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
@@ -124,12 +125,87 @@ def get_models_cache_path() -> Path:
     return get_config_dir() / "models_cache.json"
 
 
-def _split_keys(raw: str) -> list[str]:
-    """Parse single or comma/newline-separated API keys, preserving order & deduping."""
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_CF_TOKEN_PREFIXES = ("cfut_", "cfat_", "cfk_")
+_CF_ACCOUNT_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+
+PROVIDER_ENV_ALIASES: dict[str, tuple[str, ...]] = {
+    "cloudflare": ("CLOUDFLARE_API_TOKEN", "CF_API_TOKEN", "CLOUDFLARE_TOKEN", "CLOUDFLARE_AI_TOKEN"),
+}
+CLOUDFLARE_ACCOUNT_ENV_VARS: tuple[str, ...] = ("CLOUDFLARE_ACCOUNT_ID", "CF_ACCOUNT_ID")
+CLOUDFLARE_GATEWAY_ENV_VARS: tuple[str, ...] = ("CLOUDFLARE_GATEWAY_ID", "CF_GATEWAY_ID", "CLOUDFLARE_AI_GATEWAY_ID")
+
+
+def clean_config_value(raw: str) -> str:
+    """Strip ANSI escape codes, control characters, surrounding quotes, and whitespace."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", str(raw or ""))
+    cleaned = _CTRL_CHARS_RE.sub("", cleaned).strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
+def clean_api_key_token(raw: str) -> str:
+    """Clean pasted API key/token (strips ANSI, control chars, quotes, and leading 'Bearer ')."""
+    cleaned = clean_config_value(raw)
+    if cleaned.lower().startswith("bearer "):
+        cleaned = cleaned[7:].strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
+def is_cloudflare_global_key(value: str) -> bool:
+    """Return True if value uses Cloudflare's Global/User API Key prefix (`cfk_`)."""
+    return clean_api_key_token(value).lower().startswith("cfk_")
+
+
+def looks_like_cloudflare_token(value: str) -> bool:
+    """Detect when a user pastes a Cloudflare API token or Global Key instead of an Account/Gateway ID."""
+    v = clean_config_value(value)
+    if not v:
+        return False
+    low = v.lower()
+    if low.startswith("bearer "):
+        return True
+    if low.startswith(_CF_TOKEN_PREFIXES):
+        return True
+    # Cloudflare Account IDs are always 32 hex chars; tokens are typically 38+ mixed chars
+    if len(v) >= 36 and not _CF_ACCOUNT_ID_RE.match(v) and " " not in v:
+        return True
+    return False
+
+
+def _first_env_value(names: tuple[str, ...]) -> str:
+    for env_name in names:
+        val = clean_config_value(os.environ.get(env_name, ""))
+        if val:
+            return val
+    return ""
+
+
+def _env_keys_for_provider(pid: str, env_name: str) -> list[str]:
+    names = PROVIDER_ENV_ALIASES.get(pid, (env_name,))
     out: list[str] = []
     seen: set[str] = set()
-    for part in raw.replace("\n", ",").split(","):
-        k = part.strip()
+    for name in names:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            continue
+        for k in _split_keys(raw):
+            if k not in seen:
+                seen.add(k)
+                out.append(k)
+    return out
+
+
+def _split_keys(raw: str) -> list[str]:
+    """Parse single or comma/newline-separated API keys, preserving order, cleaning & deduping."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in str(raw or "").replace("\n", ",").split(","):
+        k = clean_api_key_token(part)
         if k and k not in seen:
             seen.add(k)
             out.append(k)
@@ -256,9 +332,9 @@ class DysFuncConfig:
         self.check_updates = check_updates
         self.last_update_check = last_update_check
         self.latest_known_version = latest_known_version
-        self.tavily_api_key = str(tavily_api_key or "").strip()
-        self.cloudflare_account_id = str(cloudflare_account_id or "").strip()
-        self.cloudflare_gateway_id = str(cloudflare_gateway_id or "").strip()
+        self.tavily_api_key = clean_api_key_token(tavily_api_key)
+        self.cloudflare_account_id = clean_config_value(cloudflare_account_id)
+        self.cloudflare_gateway_id = clean_config_value(cloudflare_gateway_id)
         self.go_aliases = {
             str(k).strip().lower(): str(v).strip()
             for k, v in (go_aliases or {}).items()
@@ -277,18 +353,22 @@ class DysFuncConfig:
 
     def active_tavily_key(self) -> str:
         if self.tavily_api_key.strip():
-            return self.tavily_api_key.strip()
-        return os.environ.get("TAVILY_API_KEY", "").strip()
+            return clean_api_key_token(self.tavily_api_key)
+        return clean_api_key_token(os.environ.get("TAVILY_API_KEY", ""))
 
     def active_cloudflare_account_id(self) -> str:
-        if self.cloudflare_account_id.strip():
-            return self.cloudflare_account_id.strip()
-        return os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        saved = clean_config_value(self.cloudflare_account_id)
+        if saved and not looks_like_cloudflare_token(saved):
+            return saved
+        env_val = _first_env_value(CLOUDFLARE_ACCOUNT_ENV_VARS)
+        return "" if looks_like_cloudflare_token(env_val) else env_val
 
     def active_cloudflare_gateway_id(self) -> str:
-        if self.cloudflare_gateway_id.strip():
-            return self.cloudflare_gateway_id.strip()
-        return os.environ.get("CLOUDFLARE_GATEWAY_ID", "").strip()
+        saved = clean_config_value(self.cloudflare_gateway_id)
+        if saved and not looks_like_cloudflare_token(saved):
+            return saved
+        env_val = _first_env_value(CLOUDFLARE_GATEWAY_ENV_VARS)
+        return "" if looks_like_cloudflare_token(env_val) else env_val
 
     # ── Backward-compatible convenience properties ────────────────────────────
     @property
@@ -353,19 +433,18 @@ class DysFuncConfig:
         cleaned: list[str] = []
         seen: set[str] = set()
         for k in raw_list:
-            ks = str(k).strip()
+            ks = clean_api_key_token(str(k))
             if ks and ks not in seen:
                 seen.add(ks)
                 cleaned.append(ks)
         if cleaned:
             return cleaned
         env_name = provider_env_var(pid)
-        env_raw = os.environ.get(env_name, "").strip()
-        return _split_keys(env_raw) if env_raw else []
+        return _env_keys_for_provider(pid, env_name)
 
     def saved_keys_for(self, provider: str | None = None) -> list[str]:
         pid = (provider or self.provider).lower()
-        return [str(k).strip() for k in self.api_keys.get(pid, []) if str(k).strip()]
+        return [clean_api_key_token(str(k)) for k in self.api_keys.get(pid, []) if clean_api_key_token(str(k))]
 
     def key_index_for(self, provider: str | None = None) -> int:
         pid = (provider or self.provider).lower()
@@ -397,7 +476,7 @@ class DysFuncConfig:
             self.api_keys.pop(pid, None)
             self.active_key_index.pop(pid, None)
 
-    def add_api_keys(self, provider: str, raw: str) -> int:
+    def add_api_keys(self, provider: str, raw: str, *, make_active: bool = False) -> int:
         """Add one or comma-separated API keys to a provider's rotation ring. Returns count added."""
         pid = provider.lower()
         incoming = _split_keys(raw)
@@ -405,13 +484,20 @@ class DysFuncConfig:
             return 0
         current = self.saved_keys_for(pid)
         added = 0
+        first_new_idx: int | None = None
         for k in incoming:
             if k not in current:
+                if first_new_idx is None:
+                    first_new_idx = len(current)
                 current.append(k)
                 added += 1
         if current:
             self.api_keys[pid] = current
-            self.active_key_index[pid] = min(int(self.active_key_index.get(pid, 0) or 0), len(current) - 1)
+            if make_active:
+                target_idx = first_new_idx if first_new_idx is not None else current.index(incoming[0])
+                self.active_key_index[pid] = target_idx
+            else:
+                self.active_key_index[pid] = min(int(self.active_key_index.get(pid, 0) or 0), len(current) - 1)
         return added
 
     def remove_api_key(self, provider: str, index: int) -> str | None:
@@ -465,22 +551,22 @@ class DysFuncConfig:
         all_pids: list[str] = list(BUILTIN_PROVIDERS.keys()) + [p for p in cmap.keys() if p not in BUILTIN_PROVIDERS]
         for pid in all_pids:
             env_name = provider_env_var(pid, custom_map=cmap)
-            env_val = os.environ.get(env_name, "").strip()
-            if not env_val:
+            env_keys = _env_keys_for_provider(pid, env_name)
+            if not env_keys:
                 continue
-            added = self.add_api_keys(pid, env_val)
+            added = self.add_api_keys(pid, ",".join(env_keys))
             if added > 0:
                 changed = True
-        tav_env = os.environ.get("TAVILY_API_KEY", "").strip()
+        tav_env = clean_api_key_token(os.environ.get("TAVILY_API_KEY", ""))
         if tav_env and not self.tavily_api_key:
             self.tavily_api_key = tav_env
             changed = True
-        cf_acct = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
-        if cf_acct and not self.cloudflare_account_id:
+        cf_acct = _first_env_value(CLOUDFLARE_ACCOUNT_ENV_VARS)
+        if cf_acct and not looks_like_cloudflare_token(cf_acct) and not self.cloudflare_account_id:
             self.cloudflare_account_id = cf_acct
             changed = True
-        cf_gw = os.environ.get("CLOUDFLARE_GATEWAY_ID", "").strip()
-        if cf_gw and not self.cloudflare_gateway_id:
+        cf_gw = _first_env_value(CLOUDFLARE_GATEWAY_ENV_VARS)
+        if cf_gw and not looks_like_cloudflare_token(cf_gw) and not self.cloudflare_gateway_id:
             self.cloudflare_gateway_id = cf_gw
             changed = True
         if changed:
