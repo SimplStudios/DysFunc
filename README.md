@@ -4,7 +4,11 @@
 
 **DysFunction** is a free, and open-source alternative to Claude Code and Cowork!
 
-**DysFunction turns a messy drive into a clean one in minutes.** It hunts down duplicates, corrupted files, and junk, then sorts, renumbers, and renames everything so your files and folders finally behave. Prefer to just *tell* it what you want? Plug in any AI provider (Cohere, Gemini, Groq, OpenRouter, or a local Ollama) and let the built-in agent do the work for you. Every change is backed by one-command **Undo/Redo**, zero dependencies, and zero subscriptions, so you can run it on anything without fear of breaking a thing. It not only organizes your system, but other systems too! Plug in any drive or device that mounts as a folder: USB sticks, SD cards, MP3 players, external drives. And you can organize your files in a matter of minutes! Take back your life with **DysFunction**
+**DysFunction turns a messy drive into a clean one in minutes.** It hunts down duplicates, corrupted files, and junk, then sorts, renumbers, and renames everything so your files and folders finally behave. 
+
+Prefer to just *tell* it what you want? Plug in any AI provider (Cohere, Gemini, Groq, OpenRouter, or a local Ollama) and let the built-in agent do the work for you. It's like Claude Code, but better.
+
+Every change is backed by one-command **Undo/Redo**, meaning you can undo and redo any changes you made to your file with dysfunc.json (like a personal recycle bin) with zero dependencies, and zero subscriptions, so you can run it on anything without fear of breaking anything. It not only organizes your system, but other systems too! Plug in any drive or device that mounts as a folder: USB sticks, SD cards, MP3 players, external drives. And you can organize your files in a matter of minutes! Take back your digital life with **DysFunction**
 
 ---
 
