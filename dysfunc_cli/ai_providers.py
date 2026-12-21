@@ -763,6 +763,49 @@ def call_gemini(
     )
 
 
+_NO_CACHE_CONTROL_ENDPOINTS: set[tuple[str, str]] = set()
+_NO_REASONING_EFFORT_ENDPOINTS: set[tuple[str, str]] = set()
+
+
+def reset_provider_compat_caches() -> None:
+    """Clear learned endpoint fallback caches (useful in tests or after proxy changes)."""
+    _NO_CACHE_CONTROL_ENDPOINTS.clear()
+    _NO_REASONING_EFFORT_ENDPOINTS.clear()
+
+
+def _is_reasoning_model(model: str) -> bool:
+    low = (model or "").lower()
+    return any(tok in low for tok in ("gpt-oss", "o1-", "o3-", "o4-", "/o1", "/o3", "/o4", "-r1", "deepseek-r1", "qwq", "reasoner", "thinking"))
+
+
+def _with_cache_control(messages: list[dict[str, Any]], chat_url: str) -> tuple[list[dict[str, Any]], bool]:
+    """
+    Attach ephemeral cache_control on system text block for caching providers or long prompts.
+    Never mutates the caller's messages list. Returns (payload_messages, applied).
+    """
+    if not messages:
+        return messages, False
+    first = messages[0]
+    if not isinstance(first, dict) or first.get("role") != "system" or not isinstance(first.get("content"), str):
+        return messages, False
+    sys_text = first["content"]
+    host_l = (chat_url or "").lower()
+    should_attach = ("openrouter.ai" in host_l) or ("anthropic" in host_l) or (len(sys_text) >= 1200)
+    if not should_attach:
+        return messages, False
+    updated_first = {
+        **first,
+        "content": [
+            {
+                "type": "text",
+                "text": sys_text,
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+    }
+    return [updated_first, *messages[1:]], True
+
+
 def call_openai_compat(
     chat_url: str,
     api_key: str,
@@ -774,7 +817,7 @@ def call_openai_compat(
     auth_required: bool = True,
     exclude_tools: set[str] | None = None,
 ) -> AIResponse:
-    """Call any OpenAI-compatible Chat Completions endpoint."""
+    """Call any OpenAI-compatible Chat Completions endpoint with automatic cache_control & reasoning_effort 400/422 fallback."""
     if auth_required and not api_key:
         raise ProviderError(
             "API key is required for this provider.",
@@ -793,15 +836,49 @@ def call_openai_compat(
         headers.update(extra_headers)
 
     oa_tools = build_openai_tools(exclude_tools)
-    payload: dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-    }
-    if oa_tools:
-        payload["tools"] = oa_tools
-        payload["tool_choice"] = "auto"
+    ep_key = (chat_url, model)
+    use_cc = ep_key not in _NO_CACHE_CONTROL_ENDPOINTS
+    use_re = (not thinking_enabled) and _is_reasoning_model(model) and (ep_key not in _NO_REASONING_EFFORT_ENDPOINTS)
 
-    data = http_post(chat_url, headers, payload, 90.0)
+    data: dict[str, Any] | None = None
+    for _attempt in range(3):
+        send_msgs = messages
+        applied_cc = False
+        if use_cc:
+            send_msgs, applied_cc = _with_cache_control(messages, chat_url)
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": send_msgs,
+        }
+        if oa_tools:
+            payload["tools"] = oa_tools
+            payload["tool_choice"] = "auto"
+        if use_re:
+            payload["reasoning_effort"] = "low"
+        try:
+            data = http_post(chat_url, headers, payload, 90.0)
+            break
+        except ProviderError as exc:
+            if exc.status_code not in (400, 422):
+                raise
+            err_l = (str(exc) + " " + (exc.cause or "")).lower()
+            if applied_cc and (
+                "cache_control" in err_l
+                or "content" in err_l
+                or "string" in err_l
+                or "array" in err_l
+                or not use_re
+            ):
+                _NO_CACHE_CONTROL_ENDPOINTS.add(ep_key)
+                use_cc = False
+                continue
+            if use_re:
+                _NO_REASONING_EFFORT_ENDPOINTS.add(ep_key)
+                use_re = False
+                continue
+            raise
+    if data is None:
+        raise ProviderError("Provider request failed.", category="bad_request")
     choices = data.get("choices") or []
     if not choices:
         raise ProviderError(

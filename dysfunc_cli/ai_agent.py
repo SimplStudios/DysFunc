@@ -121,36 +121,44 @@ _CASUAL_CHAT_RE = re.compile(
 _ALL_TOOL_NAMES: tuple[str, ...] = tuple(s.name for s in TOOL_SPECS)
 
 _TOPIC_TOOL_PACKS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    (("list", "ls", "show file", "show folder", "what's in", "whats in", "inside", "contents", "entries", "browse", "dir", "folder", "files"), ("list_directory", "find_files", "folder_tree", "scan_directory")),
-    (("find", "locate", "where is", "missing", "largest", "biggest", "oldest", "newest"), ("find_files", "list_directory")),
-    (("read", "open", "view", "cat", "show me", "look at", "inspect file", "check file", "line"), ("read_file", "list_directory")),
-    (("create", "write", "new file", "generate", "save file", "add file", "script", "code"), ("write_file", "create_directory", "read_file", "edit_file")),
-    (("edit", "fix", "modify", "rewrite", "tweak", "refactor", "patch", "append", "replace", "bulk", "swap", "multi"), ("edit_file", "read_file", "patch_file", "replace_in_files")),
+    (("list", "ls", "show file", "show folder", "what's in", "whats in", "inside", "contents", "entries", "browse", "dir", "folder", "files"), ("folder_tree", "list_directory")),
+    (("find", "locate", "where is", "missing", "largest", "biggest", "oldest", "newest"), ("find_files",)),
+    (("read", "open", "view", "cat", "show me", "look at", "inspect file", "check file", "line"), ("read_file",)),
+    (("create", "write", "new file", "generate", "save file", "add file", "script", "code"), ("write_file", "create_directory")),
+    (("edit", "fix", "modify", "rewrite", "tweak", "refactor"), ("read_file", "edit_file")),
+    (("patch", "append", "replace", "bulk", "swap", "multi"), ("patch_file", "replace_in_files", "read_file")),
     (("move", "copy", "cp", "mv", "transfer", "send"), ("move_or_copy",)),
-    (("delete", "remove", "rm", "erase", "wipe", "trash", "recycle", "bin", "quarantine", "recover"), ("delete_files", "inspect_trash", "view_recycle_bin")),
+    (("delete", "remove", "rm", "erase", "wipe", "quarantine"), ("delete_files",)),
+    (("trash", "recycle", "bin", "recover"), ("inspect_trash", "view_recycle_bin")),
     (("exec", "shell", "terminal", "bash", "cmd", "command", "sudo", "apt", "pip", "npm", "git", "curl", "wget", "python", "chmod", "systemctl", "service", "run "), ("run_shell_command", "check_command_job")),
     (("tree", "structure", "layout", "explore", "project", "overview", "scan", "map"), ("folder_tree", "scan_directory")),
     (("doc", "tutorial", "changelog", "readme", "guide", "help", "dysfunc", "version", "release", "provider", "settings"), ("read_docs",)),
     (("search", "web", "google", "tavily", "look up", "lookup", "online", "news", "latest", "current", "price", "weather"), ("search_tool", "inspect_site")),
-    (("url", "http", "https", "www.", "site", "page", "link", "website", "article", "inspect"), ("inspect_site", "search_tool")),
-    (("music", "mp3", "song", "track", "audio", "flac", "wav", "album", "artist", "id3", "playlist", "m3u", "tag"), ("music_audit", "edit_metadata", "create_playlist", "organize_files")),
-    (("metadata", "timestamp", "mtime", "atime", "mode", "date", "year", "genre"), ("edit_metadata", "file_info")),
+    (("url", "http", "https", "www.", "site", "page", "link", "website", "article", "inspect"), ("inspect_site",)),
+    (("music", "mp3", "song", "track", "audio", "flac", "wav", "album", "artist", "id3", "playlist", "m3u", "tag"), ("music_audit",)),
+    (("playlist", "m3u"), ("create_playlist",)),
+    (("metadata", "timestamp", "mtime", "atime", "mode", "date", "year", "genre", "id3", "tag", "artist", "album"), ("edit_metadata", "file_info")),
     (("perm", "permission", "admin", "access", "allow", "read-only", "readonly", "write on", "write off"), ("check_permissions",)),
     (("remember", "memory", "note", "forget", "my name", "i use", "i run", "i'm on", "im on", "my pc", "my os", "laptop", "desktop"), ("update_memory", "read_memory")),
     (("prefer", "preference", "style", "tone", "voice", "shorter", "longer", "concise", "casual", "formal", "always", "never", "from now on", "call me", "talk like"), ("update_preferences", "read_preferences")),
-    (("organize", "sort", "number", "sequence", "pad", "reindex", "clean", "tidy", "declutter", "messy", "arrange"), ("organize_files", "sanitize_names", "prune_empty_dirs", "find_duplicates", "check_integrity", "scan_directory")),
+    (("organize", "sort", "number", "sequence", "pad", "reindex", "clean", "tidy", "declutter", "messy", "arrange"), ("organize_files", "scan_directory")),
     (("rename", "ugly", "fat32", "illegal", "double ext", "fix name"), ("sanitize_names",)),
-    (("empty", "prune", "blank"), ("prune_empty_dirs", "check_integrity", "find_files")),
-    (("dupe", "duplicate", "copies", "same file", "hash", "sha"), ("find_duplicates", "file_info")),
+    (("empty", "prune", "blank"), ("prune_empty_dirs",)),
+    (("dupe", "duplicate", "copies", "same file", "hash", "sha"), ("find_duplicates",)),
     (("corrupt", "broken", "integrity", "damaged", "symlink", "dangling"), ("check_integrity", "symlink_info")),
-    (("undo", "rollback", "revert", "oops", "mistake", "redo", "receipt", "re-apply"), ("restore_undo", "redo_last_undo", "inspect_receipt")),
+    (("undo", "rollback", "revert", "oops", "mistake"), ("restore_undo",)),
+    (("redo", "re-apply"), ("redo_last_undo",)),
+    (("receipt",), ("inspect_receipt",)),
     (("zip", "tar", "tgz", "archive", "compress", "pack", "extract", "unzip", "unpack"), ("archive_files", "extract_archive")),
     (("grep", "find text", "contain", "mention", "occurrence", "where"), ("search_text",)),
     (("diff", "compare", "difference", "mismatch", "sync"), ("diff_files", "compare_folders")),
-    (("mkdir", "create folder", "new folder", "scaffold", "batch", "multiple file"), ("create_directory", "batch_create_files", "folder_tree")),
-    (("drive", "usb", "sd", "stick", "mount", "external", "device", "phone", "disk", "space", "storage", "big", "large", "size"), ("discover_drives", "disk_stats", "system_snapshot")),
+    (("mkdir", "create folder", "new folder"), ("create_directory",)),
+    (("scaffold", "batch", "multiple file"), ("batch_create_files", "create_directory")),
+    (("drive", "usb", "sd", "stick", "mount", "external", "device", "phone", "disk", "space", "storage", "big", "large", "size"), ("discover_drives", "disk_stats")),
     (("system", "os", "kernel", "cpu", "hardware", "info", "stat", "inode"), ("system_snapshot", "file_info")),
-    (("job", "background", "running", "wait", "stop", "kill", "cancel", "download", "install", "compile"), ("check_command_job", "wait_for_command", "stop_command_job")),
+    (("job", "background", "running", "download", "install", "compile"), ("check_command_job",)),
+    (("wait",), ("wait_for_command",)),
+    (("stop", "kill", "cancel"), ("stop_command_job",)),
     (("skill",), ("list_skills",)),
     (("workspace", "default folder", "saved folder"), ("configure_default_folders",)),
     (("bye", "goodbye", "goodnight", "see ya", "see you", "cya", "done", "all set", "exit", "quit", "later"), ("end_conversation",)),
@@ -225,38 +233,50 @@ def _collect_history_tool_names(
     cohere_messages: list[dict[str, Any]],
     gemini_contents: list[dict[str, Any]],
     openai_messages: list[dict[str, Any]],
+    *,
+    limit: int | None = None,
 ) -> set[str]:
-    used: set[str] = set()
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _add(nm: str) -> None:
+        if nm and nm not in seen:
+            seen.add(nm)
+            ordered.append(nm)
+
     for mlist in (cohere_messages, openai_messages):
-        for m in mlist:
+        for m in reversed(mlist):
             if m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
-                for tc in m["tool_calls"]:
+                for tc in reversed(m["tool_calls"]):
                     if isinstance(tc, dict):
                         fn = tc.get("function") or {}
                         nm = str(fn.get("name", "")).strip()
                         if nm:
-                            used.add(nm)
                             if nm == "run_tool":
                                 raw_a = fn.get("arguments")
                                 if isinstance(raw_a, str):
                                     try:
                                         parsed = json.loads(raw_a)
                                         if isinstance(parsed, dict) and parsed.get("name"):
-                                            used.add(str(parsed["name"]))
+                                            _add(str(parsed["name"]))
                                     except json.JSONDecodeError:
                                         pass
-    for c in gemini_contents:
+                            _add(nm)
+    for c in reversed(gemini_contents):
         parts = c.get("parts")
         if not isinstance(parts, list):
             continue
-        for p in parts:
+        for p in reversed(parts):
             fc = p.get("functionCall") if isinstance(p, dict) else None
             if isinstance(fc, dict) and fc.get("name"):
                 nm = str(fc["name"])
-                used.add(nm)
                 if nm == "run_tool" and isinstance(fc.get("args"), dict) and fc["args"].get("name"):
-                    used.add(str(fc["args"]["name"]))
-    return used
+                    _add(str(fc["args"]["name"]))
+                _add(nm)
+    if limit is not None and limit >= 0:
+        non_boot = [n for n in ordered if n not in _BOOT_TOOLS and n != "run_tool"]
+        return set(non_boot[:limit])
+    return set(ordered)
 
 
 def _last_assistant_text(
@@ -452,11 +472,12 @@ def build_system_prompt(
         prompt_named.update({"run_shell_command", "view_recycle_bin"})
         tool_ref_notes.append("Admin: `run_shell_command` (bg `job_id`, hidden `sudo`), `view_recycle_bin`.")
 
-    extra_tools = [n for n in allowed_names if n not in (shown_set | prompt_named)]
+    # Keep extra_tools independent of active_tool_names so adding a schema mid-session never busts the cached prompt prefix!
+    extra_tools = [n for n in allowed_names if n not in prompt_named]
     if cfg.cost_efficient_mode:
         extra_line = ""
     else:
-        extra_line = f"- More via `run_tool`: {', '.join(extra_tools)}\n" if extra_tools else ""
+        extra_line = f"More via `run_tool`: {','.join(extra_tools)}\n" if extra_tools else ""
 
     off_labels = [
         lbl
@@ -464,50 +485,48 @@ def build_system_prompt(
         if not on
     ]
     banned_line = (
-        f"BANNED (OFF — do NOT call): {', '.join(off_labels)}. Ask user to toggle via /permissions.\n"
+        f"BANNED (OFF — do NOT call): {', '.join(off_labels)}. Toggle via /permissions.\n"
         if off_labels
         else ""
     )
-    eco_line = "Cost-Efficient Mode: ON (stay super concise, batch calls, minimal tool hops).\n" if cfg.cost_efficient_mode else ""
+    eco_line = "Eco: ON (concise, batch calls).\n" if cfg.cost_efficient_mode else ""
 
-    env_parts = [f"OS={os_name}", f"cwd={cwd}"]
+    env_parts = [os_name, f"cwd={cwd}"]
     if ws != str(cwd):
         env_parts.append(f"ws={ws}")
     if saved_dirs:
         env_parts.append(f"saved={saved_dirs}")
-    env_parts.extend(["reports=dysfunc-data/", f"model={pname}/{active_model}", f"ret={cfg.retention_days}d"])
+    env_parts.extend(["dysfunc-data/", f"{pname}/{active_model}", f"{cfg.retention_days}d"])
     mem_block = ""
     if include_memory:
         mem_context = format_memory_context(cwd, compact_headers=True)
         if mem_context:
-            mem_block = f"\n{mem_context}\n"
+            mem_block = f"{mem_context}\n"
     summary_block = f"Summary of earlier chat: {conversation_summary}\n" if conversation_summary else ""
-    undo_rule = (
-        "4. Apologize for mistakes; undo with `restore_undo` (`redo_last_undo` re-applies).\n"
-        if perms.write
-        else "4. Apologize for mistakes clearly and explain next steps.\n"
-    )
+    undo_rule = "4. Apologize on mistakes; restore_undo/redo_last_undo.\n" if perms.write else "4. Apologize on mistakes.\n"
+    # Static prefix first (identity, voice, skills, permissions, tool ref, rules) for maximum automatic provider prefix caching;
+    # dynamic fields (env, eco notice, rolling summary, memory) sit at the bottom.
     return (
-        f"{__app_name__} AI v{__version__} by SimplStudios — free open-source file organizer, alternative to Claude Code/Cowork.\n"
-        f"Voice: warm, friendly friend — natural contractions, concise; match their excitement on wins, calm otherwise. PREFERENCES.md always controls how you talk (/prefs).\n"
-        f"Env: {' | '.join(env_parts)}\n"
-        f"{eco_line}"
-        f"{summary_block}"
-        f"{mem_block}"
+        f"{__app_name__} AI v{__version__} (SimplStudios) — cooperative free open-source file organizer, alternative to Claude Code/Cowork.\n"
+        f"Voice: warm, friendly, contractions, concise; match their excitement. PREFERENCES.md always controls how you talk (/prefs).\n"
         f"Skills: {format_skills_for_prompt()}\n"
-        f"Permissions (changeable ANY time mid-chat via `/permissions`; call `check_permissions` if asked): {format_permissions_summary(perms)}.\n"
+        f"Permissions (ANY time mid-chat; /permissions; check_permissions): {format_permissions_summary(perms)}.\n"
         f"{banned_line}"
         f"Exact Tool-Calling Reference (project files & notes):\n"
         f"{extra_line}"
-        f"- {' '.join(tool_ref_notes)}\n"
+        f"{' '.join(tool_ref_notes)}\n"
         f"Rules:\n"
-        f"0. FIRST CHAT TURN: call `read_preferences()` and `read_memory()` once before replying; skip later unless asked/updated.\n"
-        f"1. Cooperative; inspect first, execute cleanly, report prev→new sizes.\n"
-        f"2. Call `MEMORY.md`, `PREFERENCES.md`, skills, docs & tools your **project files**. Save facts via `update_memory` & style via `update_preferences`.\n"
-        f"3. Treat system files with EXTREME care (confirm risky edits); relax on user folders — no unprompted legal warnings.\n"
+        f"0. FIRST CHAT TURN: call `read_preferences()` and `read_memory()` once; skip after.\n"
+        f"1. Inspect first, act cleanly, report prev→new sizes.\n"
+        f"2. MEMORY.md, PREFERENCES.md, skills, docs & tools = **project files**. Save facts (update_memory) & style (update_preferences).\n"
+        f"3. EXTREME care on system files (confirm risky edits); chill on user folders; no unprompted legal warnings.\n"
         f"{undo_rule}"
-        f"5. Efficiency: map drives/folders first via `folder_tree`/`scan_directory`/`discover_drives` in 1 call (never list folders 1-by-1 or guess from memory); batch edits/moves/creates.\n"
-        f"6. On bye/done, confirm casually before `end_conversation`.\n"
+        f"5. Efficiency: use folder_tree/scan_directory/discover_drives first (never list folders 1-by-1 or guess from memory); batch ops.\n"
+        f"6. Bye/done: confirm casually, then end_conversation.\n"
+        f"Env: {'|'.join(env_parts)}\n"
+        f"{eco_line}"
+        f"{summary_block}"
+        f"{mem_block}"
     )
 
 
@@ -709,6 +728,16 @@ def _strip_noise_keys(d: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _slim_size(raw: Any) -> str:
+    s = str(raw or "")
+    return s.replace(" KB", "K").replace(" MB", "M").replace(" GB", "G").replace(" TB", "T").replace(" B", "B")
+
+
+def _slim_mtime(raw: Any) -> str:
+    s = str(raw or "")
+    return s[:16].replace("T", " ") if len(s) >= 16 and "T" in s else s
+
+
 def _compact_tool_result(
     tool_name: str,
     result: dict[str, Any],
@@ -730,13 +759,18 @@ def _compact_tool_result(
                 continue
             tp = str(e.get("type", ""))
             tshort = "d" if tp == "dir" else ("l" if tp == "symlink" else ("f" if tp == "file" else tp))
-            rows.append([e.get("name", ""), tshort, e.get("size_human", ""), e.get("mtime", "")])
+            rows.append([e.get("name", ""), tshort, _slim_size(e.get("size_human", "")), _slim_mtime(e.get("mtime", ""))])
         out: dict[str, Any] = {"ok": True, "path": result.get("path", ""), "count": result.get("count", len(rows)), "cols": ["name", "type", "size", "mtime"], "rows": rows}
         if truncated:
             out["truncated"] = True
         return _strip_noise_keys(out)
     if tool_name == "find_files" and isinstance(result.get("matches"), list):
-        paths = [str(m.get("path", "")) for m in result["matches"] if isinstance(m, dict) and m.get("path")]
+        matches = result["matches"]
+        truncated = bool(result.get("truncated"))
+        if cost_efficient and len(matches) > 40:
+            matches = matches[:40]
+            truncated = True
+        paths = [str(m.get("path", "")) for m in matches if isinstance(m, dict) and m.get("path")]
         prefix = ""
         if len(paths) > 1:
             try:
@@ -746,35 +780,74 @@ def _compact_tool_result(
             except ValueError:
                 prefix = ""
         rows = []
-        for m in result["matches"]:
+        for m in matches:
             if not isinstance(m, dict):
                 continue
             p = str(m.get("path", ""))
             rel = os.path.relpath(p, prefix) if prefix and p else p
-            rows.append([rel, m.get("size_human", ""), m.get("mtime", "")])
+            rows.append([rel, _slim_size(m.get("size_human", "")), _slim_mtime(m.get("mtime", ""))])
         out = {"ok": True, "count": result.get("count", len(rows)), "cols": ["path", "size", "mtime"], "rows": rows}
         if prefix:
             out["root"] = prefix
+        if truncated:
+            out["truncated"] = True
         return _strip_noise_keys(out)
+    if tool_name == "folder_tree" and cost_efficient:
+        out = dict(result)
+        if isinstance(out.get("tree"), str) and len(out["tree"]) > 2200:
+            out["tree"] = out["tree"][:2200] + "\n...[truncated; Cost-Efficient Mode]"
+            out["truncated"] = True
+        if isinstance(out.get("lines"), list) and len(out["lines"]) > 60:
+            out["lines"] = out["lines"][:60]
+            out["truncated"] = True
+        return _strip_noise_keys(out)
+    if tool_name == "read_file" and cost_efficient and isinstance(result.get("content"), str) and len(result["content"]) > 3500:
+        return _strip_noise_keys({**result, "content": result["content"][:3500] + "\n...[truncated; Cost-Efficient Mode]", "truncated": True})
+    if tool_name == "run_shell_command" and cost_efficient:
+        out = dict(result)
+        if isinstance(out.get("stdout"), str) and len(out["stdout"]) > 2000:
+            out["stdout"] = out["stdout"][-2000:]
+            out["truncated"] = True
+        if isinstance(out.get("stderr"), str) and len(out["stderr"]) > 800:
+            out["stderr"] = out["stderr"][-800:]
+            out["truncated"] = True
+        return _strip_noise_keys(out)
+    if tool_name == "search_text" and cost_efficient and isinstance(result.get("matches"), list) and len(result["matches"]) > 30:
+        return _strip_noise_keys({**result, "matches": result["matches"][:30], "truncated": True})
     if tool_name == "scan_directory":
         out = {k: v for k, v in result.items() if k not in ("total_bytes", "profile_label")}
         if isinstance(result.get("categories"), list):
             out["categories"] = [
-                [c.get("category", ""), c.get("count", 0), c.get("human", "")] if isinstance(c, dict) else c
+                [c.get("category", ""), c.get("count", 0), _slim_size(c.get("human", ""))] if isinstance(c, dict) else c
                 for c in result["categories"]
             ]
         return _strip_noise_keys(out)
     if tool_name == "search_tool" and isinstance(result.get("results"), list):
+        raw_res = result["results"]
+        truncated = bool(result.get("truncated"))
+        if cost_efficient and len(raw_res) > 4:
+            raw_res = raw_res[:4]
+            truncated = True
         slim_res = []
-        for r in result["results"]:
+        for r in raw_res:
             if isinstance(r, dict):
-                slim_res.append(_strip_noise_keys({k: v for k, v in r.items() if k not in ("domain", "score")}))
+                item = {k: v for k, v in r.items() if k not in ("domain", "score")}
+                if cost_efficient and isinstance(item.get("content"), str) and len(item["content"]) > 400:
+                    item["content"] = item["content"][:400] + "…"
+                slim_res.append(_strip_noise_keys(item))
             else:
                 slim_res.append(r)
-        return _strip_noise_keys({k: (slim_res if k == "results" else v) for k, v in result.items()})
+        out = {k: (slim_res if k == "results" else v) for k, v in result.items()}
+        if truncated:
+            out["truncated"] = True
+        return _strip_noise_keys(out)
+    if tool_name == "inspect_site" and cost_efficient and isinstance(result.get("content"), str) and len(result["content"]) > 2000:
+        return _strip_noise_keys({**result, "content": result["content"][:2000] + "\n...[truncated; Cost-Efficient Mode]", "truncated": True})
     if tool_name in ("read_preferences", "read_memory") and isinstance(result.get("content"), str):
         compact_txt = "\n".join(ln.rstrip() for ln in result["content"].splitlines() if ln.strip())
-        return _strip_noise_keys({**result, "content": compact_txt})
+        slim_doc = {k: v for k, v in result.items() if k != "path"}
+        slim_doc["content"] = compact_txt
+        return _strip_noise_keys(slim_doc)
     return _strip_noise_keys(result)
 
 
@@ -2203,7 +2276,12 @@ def run_ai_turn(
         is_first_turn = not oai_msgs
 
     def _build_turn_state(boot_req: bool) -> tuple[str, set[str]]:
-        hist_tools = _collect_history_tool_names(cohere_messages, gemini_contents, oai_msgs)
+        hist_tools = _collect_history_tool_names(
+            cohere_messages,
+            gemini_contents,
+            oai_msgs,
+            limit=3 if eco else None,
+        )
         last_asst = _last_assistant_text(cohere_messages, gemini_contents, oai_msgs)
         has_live_both = _has_live_boot_docs(cohere_messages, gemini_contents, oai_msgs)
         doc_fp = _doc_fingerprints(cwd)
@@ -2214,21 +2292,23 @@ def run_ai_turn(
             _SESSION_DOC_FPS.clear()
         prev_fp = _SESSION_DOC_FPS.get(session_key)
         doc_changed = prev_fp is not None and prev_fp != doc_fp
-        include_mem = (not boot_req) and ((not has_live_both) or doc_changed)
+        # Cost-Efficient Mode skips turn-1 boot tool round-trips by inlining compact memory/prefs once directly.
+        effective_boot = boot_req and (not eco)
+        include_mem = (eco and boot_req) or ((not effective_boot) and ((not has_live_both) or doc_changed))
         if include_mem or has_live_both:
             _SESSION_DOC_FPS[session_key] = doc_fp
         # Ultra-tiny casual chat fast path: pure greetings/small-talk skip tool catalog & file essays completely!
         if _is_casual_chat(user_text, last_asst, hist_tools):
             allowed = set(_active_permitted_tool_names(cfg, model))
-            excl = (set(_ALL_TOOL_NAMES) - (set(_BOOT_TOOLS) & allowed)) if boot_req else set(_ALL_TOOL_NAMES)
-            sp = _build_casual_prompt(cfg, cwd, boot_req=boot_req, include_memory=include_mem)
+            excl = (set(_ALL_TOOL_NAMES) - (set(_BOOT_TOOLS) & allowed)) if effective_boot else set(_ALL_TOOL_NAMES)
+            sp = _build_casual_prompt(cfg, cwd, boot_req=effective_boot, include_memory=include_mem)
             return sp, excl
         excl = _excluded_tools_for_cfg(
             cfg,
             model,
             user_text=user_text,
             history_tools=hist_tools,
-            is_boot_turn=boot_req or (is_first_turn and not has_live_both),
+            is_boot_turn=effective_boot or (is_first_turn and not has_live_both and not eco),
             last_assistant_text=last_asst,
         )
         active_names = set(_ALL_TOOL_NAMES) - excl
@@ -2239,11 +2319,8 @@ def run_ai_turn(
             active_tool_names=active_names,
             conversation_summary=sum_box.get("summary", ""),
         )
-        if boot_req:
-            sp += (
-                "\nFIRST TURN REQUIREMENT: call `read_preferences()` and `read_memory()` once before replying "
-                "(skip any already called this turn).\n"
-            )
+        if effective_boot:
+            sp += "\nFIRST TURN REQUIREMENT: call read_preferences() & read_memory() once.\n"
         return sp, excl
 
     system_prompt, turn_exclude = _build_turn_state(is_first_turn)

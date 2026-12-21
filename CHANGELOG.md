@@ -6,11 +6,24 @@ All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open
 
 ---
 
+## v4.0.0 — 2026-12-21
+**4th Stable Release: Refined Normal-Mode AI Token Efficiency (Zero Weakening of Functionality).**
+
+### Improved (Normal-Mode Token Efficiency)
+- **Focused topic tool packs**: split broad read vs write packs so Normal-mode inspection prompts send only the tools they actually need (e.g., `"check my music folder"` drops from **11 tools / 3,196 chars** to **6 tools / 1,293 chars** — **-59.5%** tool schema size). Every tool remains directly available on matching keywords (like `"organize"` or `"playlist"`) or via `run_tool`.
+- **Leaner static system prompt & boot reminder**: trimmed prose and comma-joined `More via run_tool` without spaces (**2,201 → 1,895 chars**, **-13.9%**), while keeping the static prefix byte-identical for automatic provider caching, warm/friendly voice, `PREFERENCES.md` tone control, strict permission bans, and all safety guidelines intact.
+- **Lossless Normal-mode tool output slimming**: compacts sizes (`"60 B"` → `"60B"`, `"1.2 KB"` → `"1.2K"`, `"4.5 MB"` → `"4.5M"`) and ISO timestamps (`"2026-12-21T07:44:30"` → `"2026-12-21 07:44"`) across `list_directory`, `find_files`, and `scan_directory`, and removes redundant `path` keys from `read_preferences` (`521 → 467 chars`) and `read_memory` (`288 → 239 chars`).
+- **Measured Normal-mode 3-round comparison (`"check my music folder"`, Cost-Efficient Mode OFF)**:
+  - **v3.9.9**: `5,418 → 5,986 → 6,953` chars (~1,354 → ~1,496 → ~1,738 tok)
+  - **v4.0.0**: `3,209 → 3,674 → 4,626` chars (~802 → ~918 → ~1,156 tok) — **-40.8% Round 1 / -38.6% Round 2 / -33.5% Round 3**
+
 ## v3.9.9 — 2026-12-21
 **Middle Update: Ultra-Lean AI Token Costs, Friendly Voice & Full Style Control, Cost-Efficient Mode, Saved JSON History, and Smarter Tool Safety.**
 
-### Improved (Voice & Control)
+### Improved (Voice, Caching & Control)
 - **Warm, friendly voice with full user control**: kept DysFunction AI warm and conversational on both casual and full prompts while making explicit that `PREFERENCES.md` (editable anytime via `/prefs <rule>` or `update_preferences`) always controls how the AI talks.
+- **Static-prefix prompt caching & `cache_control` with HTTP 400/422 fallback**: moved dynamic blocks (`Env`, rolling summary, memory) to the bottom of the system prompt and stopped mutating `More via run_tool` mid-session so provider automatic prefix caching hits cleanly; added ephemeral `cache_control` on OpenAI-compatible providers (plus `reasoning_effort: "low"` when thinking is OFF on reasoning models like `openai/gpt-oss-120b`) with automatic HTTP 400/422 fallback and per-endpoint memory so incompatible APIs retry once and never error again.
+- **Expanded Cost-Efficient Mode caps (OFF = zero weakening)**: when ON, skips turn-1 boot tool round-trips by inlining compact `PREFERENCES.md`/`MEMORY.md` once, keeps only the 3 most recent non-boot tools from history, and caps AI-bound `find_files` (40 rows), `folder_tree` (2,200 chars / 60 lines), `read_file` (3,500 chars), `run_shell_command` (2,000 stdout / 800 stderr), `search_text` (30 matches), `search_tool` (4 results), and `inspect_site` (2,000 chars).
 
 ## v3.8.9 — 2026-12-21
 **Ultra-Lean AI Token Costs (84–99% Lighter per Call) with Zero Loss of Functionality.**

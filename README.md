@@ -1,6 +1,6 @@
 # DysFunction
 
-**v3.9.9** · Made by **SimplStudios**
+**v4.0.0** · Made by **SimplStudios**
 
 DysFunction is a free, open-source alternative to Claude Code and Cowork!
 
@@ -34,10 +34,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## What's New in v3.9.9
-- **Friendly Voice & Full Style Control** — stays warm, friendly, and natural even on ultra-lean prompts, while your `PREFERENCES.md` (edit anytime with `/prefs <rule>`) always controls how the AI talks.
-- **84–99% Lower AI Token Costs (Same Features, Way Lighter)** — pure greetings/small talk (`"hey"`, `"thanks"`) drop the tool catalog completely (**~48 tokens** overhead on follow-ups, **~170 tokens** on turn 1 while still reading `PREFERENCES.md`/`MEMORY.md` once!). Active tasks load only relevant tool schemas (with a self-healing `run_tool` bridge), deduplicate memory while live in history, pack `list_directory`/`find_files` as columnar rows (**~48–54% smaller**), strip empty JSON noise, and trim older history cleanly.
-- **Cost-Efficient Mode (OFF by default)** — toggle via `/cost [on|off]` (`/eco`) or `dysfunc settings`. Full power when OFF; when ON, adds cute ~20s coffee-break cooldowns between large tool rounds (skippable with `Ctrl+C`), turns off thinking tokens, and tightens caps/compaction.
+## What's New in v4.0.0
+- **Refined Normal-Mode Token Efficiency (4th Stable Release, Zero Weakening)** — tightened topic tool packs so read/check tasks load only the tools they actually need (e.g., `"check my music folder"` drops from **11 tools / 3,196 chars** to **6 tools / 1,293 chars** — **-59.5%** tool schema overhead, cutting a 3-round Normal-mode turn by **33.5–40.8%** vs v3.9.9 while every single tool remains available directly when asked or via `run_tool`), slimmed the static system prompt (**2,201 → 1,895 chars**), compacted human sizes/timestamps (`"60 B"` → `"60B"`, `"1.2 KB"` → `"1.2K"`, `"2026-12-21T07:44:30"` → `"2026-12-21 07:44"`), stripped redundant `path` keys on `read_preferences`/`read_memory`, and shortened the turn-1 boot instruction.
+- **Friendly Voice & Full Style Control** *(from v3.9.9)* — stays warm, friendly, and natural even on ultra-lean prompts, while your `PREFERENCES.md` (edit anytime with `/prefs <rule>`) always controls how the AI talks.
+- **84–99% Lower AI Token Costs (Same Features, Way Lighter)** — pure greetings/small talk (`"hey"`, `"thanks"`) drop the tool catalog completely (**~48 tokens** overhead on follow-ups, **~222 tokens** on turn 1 while still reading `PREFERENCES.md`/`MEMORY.md` once!). Active tasks load only relevant tool schemas (with a self-healing `run_tool` bridge), deduplicate memory while live in history, pack `list_directory`/`find_files` as columnar rows, strip empty JSON noise, and trim older history cleanly.
+- **Cost-Efficient Mode (OFF by default)** — toggle via `/cost [on|off]` (`/eco`) or `dysfunc settings`. Full power when OFF; when ON, skips turn-1 boot tool round-trips, keeps only the 3 most recent tools from history, adds cute ~20s coffee-break cooldowns between large tool rounds (skippable with `Ctrl+C`), turns off thinking tokens (`reasoning_effort: "low"` on reasoning models with 400 fallback), and caps large tool outputs cleanly.
+- **Prompt Prefix Caching with Automatic HTTP 400 Fallback** — keeps the leading system prompt static across turns so providers auto-cache it, attaches ephemeral `cache_control` on long/OpenRouter prompts, and automatically falls back to plain string content if an endpoint returns HTTP 400/422.
 - **Saved JSON Conversation History & Zero-Token Rolling Summary** — auto-saves chats as JSON under `history/` (latest 50); view, inspect JSON, delete, or resume right where you left off with `/history` (`/resume`) or `dysfunc history`. Long chats auto-summarize older clean turn boundaries without spending extra AI tokens.
 - **Smarter Small-Model Tooling & Strict Permission Bans** — coaches smaller models to map drives/folders first via `folder_tree`/`scan_directory`/`discover_drives` instead of guessing or looping `list_directory`, completely hides & bans tools from OFF permissions (`Open`/`Read`/`Write`/`Admin`), adds `Shift+Enter` / `Ctrl+J` multiline chat input, and never sends unknown `/commands` (like `/models`) to the AI.
 - **Previously in v3.7.9**:
