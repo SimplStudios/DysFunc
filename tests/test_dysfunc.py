@@ -871,7 +871,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("4.0.0", buf_v.getvalue())
+            self.assertIn("4.0.1", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1972,7 +1972,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.web_search import inspect_site, provider_has_native_search, tavily_search
 
         # 1. Version, brand, CLI command name, CHANGELOG.md & install.ps1
-        self.assertEqual(__version__, "4.0.0")
+        self.assertEqual(__version__, "4.0.1")
         self.assertEqual(__app_name__, "DysFunction")
         self.assertEqual(__cli_name__, "dysfunc")
         self.assertEqual(__author__, "SimplStudios")
@@ -2190,7 +2190,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.utils import sanitize_filename
 
         # 1. Version bump, removed sweep/ytdlp/dl commands, docs & trust notice
-        self.assertEqual(__version__, "4.0.0")
+        self.assertEqual(__version__, "4.0.1")
         self.assertIn("go", SUBCOMMANDS)
         self.assertNotIn("sweep", SUBCOMMANDS)
         self.assertNotIn("ytdlp", SUBCOMMANDS)
@@ -2312,7 +2312,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
         from dysfunc_cli.memory import format_memory_context
 
-        self.assertEqual(__version__, "4.0.0")
+        self.assertEqual(__version__, "4.0.1")
         cfg = DysFuncConfig(
             default_workspace=str(self.tmp),
             permissions=AIPermissions(open=True, read=True, write=True, admin=False),
@@ -2328,11 +2328,11 @@ class DysFuncTests(unittest.TestCase):
         # 2. AI can read changelog & tutorial
         r_cl, _ = execute_tool("read_docs", {"doc": "changelog", "max_lines": 40}, cfg)
         self.assertTrue(r_cl["ok"], r_cl)
-        self.assertIn("v4.0.0", r_cl["content"])
+        self.assertIn("v4.0.1", r_cl["content"])
 
         r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "max_lines": 20}, cfg)
         self.assertTrue(r_tut["ok"], r_tut)
-        self.assertIn("4.0.0", r_tut["content"])
+        self.assertIn("4.0.1", r_tut["content"])
 
         # 3. AI reading README gets disclaimer/trust footer stripped
         r_rm, _ = execute_tool("read_docs", {"doc": "readme", "max_lines": 200}, cfg)
@@ -2446,7 +2446,7 @@ class DysFuncTests(unittest.TestCase):
         )
 
         # 1. Version & registry check
-        self.assertEqual(__version__, "4.0.0")
+        self.assertEqual(__version__, "4.0.1")
         self.assertIn("cloudflare", BUILTIN_PROVIDERS)
         self.assertIn("cloudflare", DEFAULT_PROVIDER_ORDER)
         self.assertEqual(BUILTIN_PROVIDERS["cloudflare"]["env_key"], "CLOUDFLARE_API_TOKEN")
@@ -2912,7 +2912,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.ai_tools import execute_tool, format_tool_call_preview
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
 
-        self.assertEqual(__version__, "4.0.0")
+        self.assertEqual(__version__, "4.0.1")
 
         # 1. Ultra-lean per-call overhead vs old 30,000-char baseline
         cfg_def = DysFuncConfig(
@@ -3180,12 +3180,12 @@ class DysFuncTests(unittest.TestCase):
             save_config(cfg_eco)
             self.assertTrue(load_config().cost_efficient_mode)
 
-            # Cost-Efficient Mode caps list_directory rows at 60; OFF does not cap
+            # Cost-Efficient Mode caps list_directory rows at 40 (tightened in v4.0.1); OFF does not cap
             big_entries = [{"name": f"f{i}.txt", "type": "file", "size_human": "1 B", "mtime": "2026"} for i in range(95)]
             raw_ld = {"ok": True, "path": str(self.tmp), "count": 95, "entries": big_entries}
             self.assertEqual(len(_compact_tool_result("list_directory", raw_ld, cost_efficient=False)["rows"]), 95)
             eco_ld = _compact_tool_result("list_directory", raw_ld, cost_efficient=True)
-            self.assertEqual(len(eco_ld["rows"]), 60)
+            self.assertEqual(len(eco_ld["rows"]), 40)
             self.assertTrue(eco_ld["truncated"])
 
             # 3. Cost-Efficient Mode coffee break (instant via sleep_fn) + disables thinking + anti-loop tip
@@ -3399,14 +3399,14 @@ class DysFuncTests(unittest.TestCase):
         ff_raw = {"ok": True, "count": 60, "matches": [{"path": f"/d/f{i}.txt", "size_human": "1 B", "mtime": "2026"} for i in range(60)]}
         self.assertEqual(len(_compact_tool_result("find_files", ff_raw, cost_efficient=False)["rows"]), 60)
         ff_eco = _compact_tool_result("find_files", ff_raw, cost_efficient=True)
-        self.assertEqual(len(ff_eco["rows"]), 40)
+        self.assertEqual(len(ff_eco["rows"]), 25)
         self.assertTrue(ff_eco["truncated"])
 
         ft_raw = {"ok": True, "tree": "a\n" * 1800, "lines": [f"L{i}" for i in range(100)]}
         self.assertGreater(len(_compact_tool_result("folder_tree", ft_raw, cost_efficient=False)["tree"]), 3000)
         ft_eco = _compact_tool_result("folder_tree", ft_raw, cost_efficient=True)
         self.assertTrue(ft_eco["truncated"])
-        self.assertEqual(len(ft_eco["lines"]), 60)
+        self.assertEqual(len(ft_eco["lines"]), 40)
 
         rf_raw = {"ok": True, "content": "x" * 6000}
         self.assertEqual(len(_compact_tool_result("read_file", rf_raw, cost_efficient=False)["content"]), 6000)
@@ -3414,13 +3414,13 @@ class DysFuncTests(unittest.TestCase):
 
         sh_raw = {"ok": True, "stdout": "o" * 4000, "stderr": "e" * 2000}
         sh_eco = _compact_tool_result("run_shell_command", sh_raw, cost_efficient=True)
-        self.assertEqual(len(sh_eco["stdout"]), 2000)
-        self.assertEqual(len(sh_eco["stderr"]), 800)
+        self.assertEqual(len(sh_eco["stdout"]), 1200)
+        self.assertEqual(len(sh_eco["stderr"]), 500)
         self.assertTrue(sh_eco["truncated"])
 
         sr_raw = {"ok": True, "results": [{"title": f"T{i}", "content": "c" * 600} for i in range(8)]}
         sr_eco = _compact_tool_result("search_tool", sr_raw, cost_efficient=True)
-        self.assertEqual(len(sr_eco["results"]), 4)
+        self.assertEqual(len(sr_eco["results"]), 3)
         self.assertTrue(sr_eco["truncated"])
 
         # 4. _collect_history_tool_names limit keeps only most recent N non-boot tools in eco mode
@@ -3451,7 +3451,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.ai_providers import build_openai_tools
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
 
-        self.assertEqual(__version__, "4.0.0")
+        self.assertEqual(__version__, "4.0.1")
         cfg = DysFuncConfig(
             provider="groq",
             default_workspace=str(self.tmp),
@@ -3512,6 +3512,466 @@ class DysFuncTests(unittest.TestCase):
         )
         self.assertNotIn("path", rm_comp)
         self.assertEqual(rm_comp["content"], "OS: Linux\nLikes MP3s.")
+
+    def test_v400_all_provider_token_hacks(self) -> None:
+        from dysfunc_cli.ai_agent import (
+            _maybe_pointer_stub,
+            _rtk_compress_output,
+            _to_toon_wire,
+            run_ai_turn,
+        )
+        from dysfunc_cli.ai_providers import (
+            ProviderError,
+            call_cloudflare,
+            call_cohere,
+            call_custom,
+            call_gemini,
+            call_groq,
+            call_openrouter,
+            reset_provider_compat_caches,
+        )
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+        from dysfunc_cli.ui import Style
+
+        reset_provider_compat_caches()
+        try:
+            # 1. OpenRouter: cache_control + reasoning.exclude + effort=low with HTTP 400 fallback
+            or_calls: list[dict] = []
+
+            def mock_or(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                or_calls.append(payload)
+                if len(or_calls) == 1:
+                    raise ProviderError("bad reasoning", status_code=400, category="bad_request", cause="unsupported reasoning")
+                return {
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "<think>secret chain</think>Done!",
+                        }
+                    }]
+                }
+
+            sys_m = [{"role": "system", "content": "Short sys."}, {"role": "user", "content": "hi"}]
+            r_or = call_openrouter("or_k", "qwen/qwen3-235b", sys_m, http_post=mock_or, thinking_enabled=False)
+            self.assertEqual(or_calls[0]["reasoning"], {"effort": "low", "exclude": True})
+            self.assertEqual(or_calls[0]["messages"][0]["content"][0]["cache_control"], {"type": "ephemeral"})
+            self.assertNotIn("reasoning", or_calls[1])
+            self.assertEqual(or_calls[1]["reasoning_effort"], "low")
+            self.assertEqual(r_or.text, "Done!")
+            self.assertNotIn("<think>", r_or.raw_content["content"])
+            self.assertEqual(r_or.thinking, "secret chain")
+
+            # 2. Groq: reasoning_format=parsed + reasoning_effort=low + 400 fallback
+            gq_calls: list[dict] = []
+
+            def mock_gq(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                gq_calls.append(payload)
+                if len(gq_calls) == 1:
+                    raise ProviderError("no rf", status_code=400, category="bad_request", cause="unknown reasoning_format")
+                return {"choices": [{"message": {"role": "assistant", "content": "<think>g</think>Hey"}}]}
+
+            r_gq = call_groq("gq_k", "openai/gpt-oss-120b", sys_m, http_post=mock_gq, thinking_enabled=False)
+            self.assertEqual(gq_calls[0]["reasoning_format"], "parsed")
+            self.assertEqual(gq_calls[0]["reasoning_effort"], "low")
+            self.assertNotIn("reasoning_format", gq_calls[1])
+            self.assertEqual(r_gq.text, "Hey")
+            self.assertEqual(r_gq.thinking, "g")
+
+            # 3. Gemini: thinkingBudget=0 with 400 fallback + thought signature preserved
+            ge_calls: list[dict] = []
+
+            def mock_ge(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                ge_calls.append(payload)
+                if len(ge_calls) == 1:
+                    raise ProviderError("no budget", status_code=400, category="bad_request", cause="thinkingBudget unsupported")
+                return {
+                    "candidates": [{
+                        "content": {
+                            "parts": [
+                                {"text": "internal", "thought": True, "thoughtSignature": "SIG_XYZ"},
+                                {"text": "Hi!"},
+                            ]
+                        }
+                    }]
+                }
+
+            r_ge = call_gemini("ge_k", "gemini-2.5-flash", "sys", [{"role": "user", "parts": [{"text": "hi"}]}], http_post=mock_ge, thinking_enabled=False)
+            self.assertEqual(ge_calls[0]["generationConfig"]["thinkingConfig"], {"includeThoughts": False, "thinkingBudget": 0})
+            self.assertEqual(ge_calls[1]["generationConfig"]["thinkingConfig"], {"includeThoughts": False})
+            self.assertEqual(r_ge.raw_content["parts"][0]["thoughtSignature"], "SIG_XYZ")
+
+            # 4. Cohere: prunes old thinking blocks on wire without mutating caller history + strips <think>
+            co_calls: list[dict] = []
+
+            def mock_co(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                co_calls.append(payload)
+                return {"message": {"content": [{"type": "text", "text": "<think>c</think>Cool"}]}}
+
+            co_hist = [
+                {"role": "system", "content": "sys"},
+                {"role": "assistant", "content": [{"type": "thinking", "thinking": "huge old thought"}, {"type": "text", "text": "prev"}]},
+                {"role": "user", "content": "next"},
+            ]
+            r_co = call_cohere("co_k", "command-a-reasoning-08-2025", co_hist, http_post=mock_co, thinking_enabled=False)
+            sent_asst_blocks = co_calls[0]["messages"][1]["content"]
+            self.assertEqual(sent_asst_blocks, [{"type": "text", "text": "prev"}])
+            self.assertEqual(len(co_hist[1]["content"]), 2)  # original history untouched
+            self.assertEqual(r_co.text, "Cool")
+            self.assertEqual(r_co.thinking, "c")
+
+            # 5. Cloudflare Workers AI & Custom: <think> stripping + reasoning_effort=low
+            def mock_oai_ok(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                return {"choices": [{"message": {"role": "assistant", "content": "<think>hidden</think>OK"}}]}
+
+            r_cf = call_cloudflare("cf_k", "deepseek-r1-distill-qwen-32b", sys_m, account_id="acct123", http_post=mock_oai_ok, thinking_enabled=False)
+            self.assertEqual(r_cf.text, "OK")
+            self.assertEqual(r_cf.thinking, "hidden")
+            r_cu = call_custom("http://localhost:11434/v1", "", "deepseek-r1:8b", sys_m, http_post=mock_oai_ok, thinking_enabled=False, auth_required=False)
+            self.assertEqual(r_cu.text, "OK")
+            self.assertEqual(r_cu.thinking, "hidden")
+        finally:
+            reset_provider_compat_caches()
+
+        # 6. Universal TOON-TSV wire format, RTK compressor, pointer stub, and repeated read_file dedup
+        toon = _to_toon_wire("list_directory", {
+            "ok": True,
+            "path": "/m",
+            "count": 2,
+            "cols": ["name", "type", "size", "mtime"],
+            "rows": [["001.mp3", "f", "60B", "2026-12-21 08:00"], ["sub", "d", "", "2026-12-21 08:00"]],
+        })
+        self.assertIsNotNone(toon)
+        self.assertIn("[2]{name,type,size,mtime}:", toon)
+        self.assertIn("001.mp3\tf\t60B\t2026-12-21 08:00", toon)
+
+        git_raw = (
+            "On branch main\nChanges not staged:\n\tmodified: a.py\n"
+            '  (use "git add <file>..." to update what will be committed)\n'
+            '  (use "git restore <file>..." to discard changes in working directory)\n'
+            "no changes added to commit"
+        )
+        git_rtk = _rtk_compress_output("git status", git_raw)
+        self.assertNotIn("git add", git_rtk)
+        self.assertNotIn("no changes added", git_rtk)
+        self.assertIn("modified: a.py", git_rtk)
+
+        pt_raw = "\n".join([f"test_x.py::test_{i} ... ok" for i in range(30)] + ["FAILED test_x.py::test_99 - AssertionError"])
+        pt_rtk = _rtk_compress_output("pytest -v", pt_raw)
+        self.assertIn("collapsed", pt_rtk)
+        self.assertIn("FAILED test_x.py::test_99", pt_rtk)
+
+        huge = "INFO ok\n" * 1200 + "ERROR boom\n"
+        stub, stub_s = _maybe_pointer_stub("run_shell_command", {"ok": True, "stdout": huge, "returncode": 1}, huge, self.tmp)
+        self.assertTrue(Path(stub["full_output_saved"]).exists())
+        self.assertLess(len(stub_s), 4000)
+
+        # Repeated read_file dedup + prefix-cache-stable tools across rounds of the same turn
+        sample_f = self.tmp / "dup_read.txt"
+        sample_f.write_text("hello world\n" * 50, encoding="utf-8")
+        cfg_d = DysFuncConfig(
+            provider="openrouter",
+            api_keys={"openrouter": ["or_k"]},
+            models={"openrouter": "openai/gpt-oss-120b"},
+            default_workspace=str(self.tmp),
+            cost_efficient_mode=False,
+            permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+        )
+        round_payloads: list[dict] = []
+
+        def mock_loop(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+            round_payloads.append(payload)
+            idx = len(round_payloads)
+            if idx == 1:
+                return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": f'{{"path":"{sample_f}"}}'}}
+                ]}}]}
+            if idx == 2:
+                return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                    {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": f'{{"path":"{sample_f}"}}'}}
+                ]}}]}
+            return {"choices": [{"message": {"role": "assistant", "content": "Done!"}}]}
+
+        oai_hist: list[dict] = []
+        run_ai_turn(
+            cfg_d,
+            self.tmp,
+            f"read {sample_f}",
+            [],
+            [],
+            Style(enabled=False),
+            http_post=mock_loop,
+            openai_messages=oai_hist,
+        )
+        # Prefix-cache stability: tool names & system prompt stayed identical across rounds 1 -> 2 -> 3 of the same turn!
+        t1 = [t["function"]["name"] for t in round_payloads[0].get("tools", [])]
+        t2 = [t["function"]["name"] for t in round_payloads[1].get("tools", [])]
+        self.assertEqual(t1, t2)
+        # Second read_file got deduplicated to an unchanged stub!
+        tool_msgs = [m["content"] for m in oai_hist if m.get("role") == "tool"]
+        self.assertEqual(len(tool_msgs), 2)
+        self.assertIn("hello world", tool_msgs[0])
+        self.assertIn("unchanged", tool_msgs[1])
+
+    def test_v401_universal_token_optimization_and_extreme_eco_mode(self) -> None:
+        import json
+        from dysfunc_cli import __version__
+        from dysfunc_cli.ai_agent import (
+            _ALL_TOOL_NAMES,
+            _compact_history,
+            _compact_tool_result,
+            _excluded_tools_for_cfg,
+            _to_toon_wire,
+            build_system_prompt,
+            run_ai_turn,
+        )
+        from dysfunc_cli.ai_providers import (
+            ProviderError,
+            build_cohere_tools,
+            build_gemini_tools,
+            build_openai_tools,
+            call_cohere,
+            call_gemini,
+            call_openrouter,
+            reset_provider_compat_caches,
+        )
+        from dysfunc_cli.ai_tools import ECO_PRUNED_TOOLS, execute_tool
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+        from dysfunc_cli.history import summarize_old_turns
+        from dysfunc_cli.memory import (
+            DEFAULT_MEMORY_TEMPLATE,
+            DEFAULT_PREFERENCES_TEMPLATE,
+            format_memory_context,
+            get_memory_path,
+            get_preferences_path,
+            strip_default_boilerplate,
+        )
+
+        self.assertEqual(__version__, "4.0.1")
+
+        # 1. Default boilerplate stripping preserves custom notes/preferences cleanly
+        self.assertEqual(strip_default_boilerplate(DEFAULT_PREFERENCES_TEMPLATE), "")
+        self.assertEqual(strip_default_boilerplate(DEFAULT_MEMORY_TEMPLATE), "")
+        custom_pref = DEFAULT_PREFERENCES_TEMPLATE + "\n- Always respond like a pirate captain.\n"
+        self.assertEqual(strip_default_boilerplate(custom_pref), "- Always respond like a pirate captain.")
+
+        old_cfg = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(self.tmp / "cfg_v401")
+        try:
+            pref_p = get_preferences_path()
+            pref_p.parent.mkdir(parents=True, exist_ok=True)
+            pref_p.write_text(DEFAULT_PREFERENCES_TEMPLATE, encoding="utf-8")
+            mem_p = get_memory_path(self.tmp, "global")
+            mem_p.write_text(DEFAULT_MEMORY_TEMPLATE, encoding="utf-8")
+            ws_mem = get_memory_path(self.tmp, "workspace")
+            ws_mem.parent.mkdir(parents=True, exist_ok=True)
+            ws_mem.write_text(DEFAULT_MEMORY_TEMPLATE, encoding="utf-8")
+
+            # Untouched defaults vanish cleanly in stripped mode
+            self.assertEqual(format_memory_context(self.tmp, compact_headers=True, strip_defaults=True, eco=False), "")
+            self.assertEqual(
+                _compact_tool_result("read_preferences", {"ok": True, "path": str(pref_p), "content": DEFAULT_PREFERENCES_TEMPLATE}, cost_efficient=False)["content"],
+                "(defaults)",
+            )
+
+            # Custom lines stay intact in Normal and collapse to 1 line <=140c in Eco
+            pref_p.write_text(DEFAULT_PREFERENCES_TEMPLATE + "\n- Sound warm and casual\n- Use short bullet lists\n", encoding="utf-8")
+            mem_p.write_text(DEFAULT_MEMORY_TEMPLATE + "\n- Music drive mounted at /mnt/usb/music\n", encoding="utf-8")
+            norm_ctx = format_memory_context(self.tmp, compact_headers=True, strip_defaults=True, eco=False)
+            self.assertIn("Sound warm and casual", norm_ctx)
+            self.assertIn("/mnt/usb/music", norm_ctx)
+            self.assertNotIn("DYSFUNC_CONFIG_DIR", norm_ctx)
+            eco_ctx = format_memory_context(self.tmp, compact_headers=True, strip_defaults=True, eco=True)
+            self.assertEqual(len(eco_ctx.splitlines()), 1)
+            self.assertLessEqual(len(eco_ctx), 140)
+        finally:
+            if old_cfg is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_cfg
+
+        # 2. 1-line grouped Cheat-sheet + strict OFF permission bans + run_tool(name="?")
+        cfg_perm = DysFuncConfig(
+            provider="openrouter",
+            default_workspace=str(self.tmp),
+            cost_efficient_mode=False,
+            permissions=AIPermissions(open=False, read=True, write=False, admin=False),
+        )
+        sp_perm = build_system_prompt(cfg_perm, self.tmp, include_memory=False)
+        self.assertIn("Cheat-sheet(run_tool):", sp_perm)
+        self.assertNotIn("More via `run_tool`", sp_perm)
+        self.assertNotIn("write_file", sp_perm)
+        self.assertNotIn("run_shell_command", sp_perm)
+        self.assertNotIn("search_tool", sp_perm)
+
+        r_q, _ = execute_tool("run_tool", {"name": "?"}, cfg_perm)
+        self.assertTrue(r_q["ok"])
+        self.assertIn("read_file", r_q["available"])
+        self.assertNotIn("list_directory", r_q["available"])
+        self.assertNotIn("write_file", r_q["available"])
+        self.assertNotIn("run_shell_command", r_q["available"])
+
+        # 3. Aggressive Eco Mode: 1 meta-tool only, pruned convenience tools error-free, tighter limits & ultra-lean payload
+        cfg_eco = DysFuncConfig(
+            provider="openrouter",
+            api_keys={"openrouter": ["or_k"]},
+            models={"openrouter": "openai/gpt-oss-120b"},
+            default_workspace=str(self.tmp),
+            cost_efficient_mode=True,
+            permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+        )
+        excl_eco = _excluded_tools_for_cfg(cfg_eco, "openai/gpt-oss-120b", "organize my music files and build a playlist", is_boot_turn=False)
+        active_eco = set(_ALL_TOOL_NAMES) - excl_eco
+        self.assertEqual(active_eco, {"run_tool"})
+        self.assertEqual(len(build_openai_tools(excl_eco)), 1)
+        self.assertEqual(len(build_cohere_tools(excl_eco)), 1)
+        self.assertEqual(len(build_gemini_tools(excl_eco)[0]["functionDeclarations"]), 1)
+
+        sp_eco = build_system_prompt(cfg_eco, self.tmp, include_memory=False, active_tool_names=active_eco)
+        total_eco = len(sp_eco) + len(json.dumps(build_openai_tools(excl_eco), separators=(",", ":")))
+        self.assertLess(total_eco, 1650)
+
+        # Pruned secondary tool fails cleanly without crashing or raising
+        r_pruned, _ = execute_tool("diff_files", {"a": "x", "b": "y"}, cfg_eco)
+        self.assertFalse(r_pruned["ok"])
+        self.assertTrue(r_pruned.get("eco_pruned"))
+        self.assertIn("Cost-Efficient Mode", r_pruned["error"])
+        self.assertIn("diff_files", ECO_PRUNED_TOOLS)
+
+        # Normal mode still exposes diff_files & other convenience helpers normally
+        cfg_norm = DysFuncConfig(
+            provider="openrouter",
+            default_workspace=str(self.tmp),
+            cost_efficient_mode=False,
+            permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+        )
+        excl_norm = _excluded_tools_for_cfg(cfg_norm, "openai/gpt-oss-120b", "compare folders and diff files", is_boot_turn=False)
+        self.assertIn("diff_files", set(_ALL_TOOL_NAMES) - excl_norm)
+
+        # 4. Extended TOON-TSV on discover_drives & find_duplicates + stale masking of bulky search/snapshot outputs
+        toon_dd = _to_toon_wire("discover_drives", {
+            "ok": True,
+            "locations": [{"label": "USB_MUSIC", "kind": "removable", "path": "/media/usb", "detail": "14 GB free"}],
+        })
+        self.assertIsNotNone(toon_dd)
+        self.assertIn("locs[1]{label,kind,path,detail}:", toon_dd)
+
+        hist_mask = [
+            {"role": "system", "content": "sys"},
+            {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "inspect_site", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "t1", "content": "A" * 600},
+            {"role": "user", "content": "ok"},
+            {"role": "assistant", "content": "sure"},
+            {"role": "user", "content": "next"},
+        ]
+        _compact_history([], [], hist_mask, keep_recent=2, max_old_chars=120)
+        self.assertIn("[older output trimmed]", hist_mask[2]["content"])
+        self.assertLess(len(hist_mask[2]["content"]), 100)
+
+        # Early Eco auto-summarization with tighter 420-char summary cap
+        big_oai = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"Turn line {i}: " + ("word " * 140)} for i in range(10)]
+        sum_txt, trimmed_cnt = summarize_old_turns([], [], big_oai, max_msgs=6, max_chars=3500, keep_recent=3, max_summary_chars=420)
+        self.assertGreater(trimmed_cnt, 0)
+        self.assertLessEqual(len(sum_txt), 425)
+
+        # 5. All-provider wire compression & multi-point OpenRouter caching with HTTP 400 fallback
+        reset_provider_compat_caches()
+        try:
+            or_payloads: list[dict] = []
+
+            def mock_or_multi(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                or_payloads.append(payload)
+                if len(or_payloads) == 1:
+                    raise ProviderError("bad tool cache_control", status_code=400, category="bad_request", cause="extra field cache_control on tools")
+                return {"choices": [{"message": {"role": "assistant", "content": "Cached!"}}]}
+
+            multi_msgs = [
+                {"role": "system", "content": "System instructions."},
+                {"role": "user", "content": "check file"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{ "path" : "/a.txt" }'}}],
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": '{ "ok" : true , "n" : 1 }'},
+                {"role": "user", "content": "summarize"},
+            ]
+            r_multi = call_openrouter("or_k", "anthropic/claude-3.7-sonnet", multi_msgs, http_post=mock_or_multi, thinking_enabled=False)
+            self.assertEqual(r_multi.text, "Cached!")
+            # Attempt 1 tried sys cache_control + trailing tools cache_control + penultimate msg cache_control + compacted wire args
+            self.assertEqual(or_payloads[0]["tools"][-1]["cache_control"], {"type": "ephemeral"})
+            self.assertEqual(or_payloads[0]["messages"][0]["content"][0]["cache_control"], {"type": "ephemeral"})
+            self.assertEqual(or_payloads[0]["messages"][3]["content"][0]["cache_control"], {"type": "ephemeral"})
+            self.assertEqual(or_payloads[0]["messages"][2]["tool_calls"][0]["function"]["arguments"], '{"path":"/a.txt"}')
+            # Attempt 2 fell back cleanly from tools cache_control ONLY while preserving sys & msg breakpoints
+            self.assertNotIn("cache_control", or_payloads[1]["tools"][-1])
+            self.assertEqual(or_payloads[1]["messages"][0]["content"][0]["cache_control"], {"type": "ephemeral"})
+
+            # Cohere: strips stale tool_plan on older assistant turns & compacts JSON tool outputs without mutating input
+            co_sent: list[dict] = []
+
+            def mock_co_multi(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                co_sent.append(payload)
+                return {"message": {"content": [{"type": "text", "text": "Ready"}]}}
+
+            co_msgs = [
+                {"role": "system", "content": "sys"},
+                {"role": "assistant", "tool_plan": "old plan", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{ "path" : "x" }'}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": '{ "ok" : true }'},
+                {"role": "user", "content": "more"},
+                {"role": "assistant", "tool_plan": "latest plan", "content": [{"type": "text", "text": "ok"}]},
+            ]
+            call_cohere("co_k", "command-a-03-2025", co_msgs, http_post=mock_co_multi, thinking_enabled=False)
+            self.assertNotIn("tool_plan", co_sent[0]["messages"][1])
+            self.assertEqual(co_sent[0]["messages"][1]["tool_calls"][0]["function"]["arguments"], '{"path":"x"}')
+            self.assertEqual(co_sent[0]["messages"][2]["content"], '{"ok":true}')
+            self.assertIn("tool_plan", co_sent[0]["messages"][4])
+            self.assertIn("tool_plan", co_msgs[1])  # original caller history untouched
+
+            # Gemini: slim {"t": ...} TOON wire wrapper inside run_ai_turn + preserved thoughtSignature
+            ge_sent: list[dict] = []
+
+            def mock_ge_turn(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                ge_sent.append(payload)
+                if len(ge_sent) == 1:
+                    return {
+                        "candidates": [{
+                            "content": {
+                                "parts": [
+                                    {"text": "hidden", "thought": True, "thoughtSignature": "SIG_KEEP"},
+                                    {"functionCall": {"name": "discover_drives", "args": {}}},
+                                ]
+                            }
+                        }]
+                    }
+                return {"candidates": [{"content": {"parts": [{"text": "All set!"}]}}]}
+
+            cfg_ge = DysFuncConfig(
+                provider="gemini",
+                api_keys={"gemini": ["ge_k"]},
+                models={"gemini": "gemini-2.5-flash"},
+                default_workspace=str(self.tmp),
+                cost_efficient_mode=True,
+                permissions=AIPermissions(open=True, read=True, write=False, admin=False),
+            )
+            ge_hist: list[dict] = []
+            run_ai_turn(
+                cfg_ge,
+                self.tmp,
+                "check drives",
+                [],
+                ge_hist,
+                Style(enabled=False),
+                http_post=mock_ge_turn,
+            )
+            self.assertEqual(len(ge_sent), 2)
+            fn_resp = ge_sent[1]["contents"][2]["parts"][0]["functionResponse"]["response"]
+            fn_res = fn_resp.get("result", fn_resp)
+            self.assertTrue("t" in fn_res or "ok" in fn_res)
+            self.assertNotIn("toon", fn_res)
+            self.assertEqual(ge_hist[1]["parts"][0]["thoughtSignature"], "SIG_KEEP")
+        finally:
+            reset_provider_compat_caches()
 
 
 if __name__ == "__main__":

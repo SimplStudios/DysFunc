@@ -800,7 +800,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="run_tool",
         permission="none",
-        description="Call any listed tool.",
+        description="Execute any allowed tool by name (pass name='?' to list).",
         parameters={
             "type": "object",
             "properties": {
@@ -823,6 +823,35 @@ TOOL_SPECS: list[ToolSpec] = [
 ]
 
 TOOL_SPEC_BY_NAME: dict[str, ToolSpec] = {t.name: t for t in TOOL_SPECS}
+
+# Heavy or redundant convenience helpers removed ONLY when Cost-Efficient (Eco) Mode is ON.
+ECO_PRUNED_TOOLS: frozenset[str] = frozenset({
+    "compare_folders",
+    "symlink_info",
+    "inspect_trash",
+    "diff_files",
+    "batch_create_files",
+    "edit_metadata",
+    "sanitize_names",
+    "prune_empty_dirs",
+    "create_playlist",
+    "archive_files",
+    "extract_archive",
+    "replace_in_files",
+    "redo_last_undo",
+    "inspect_receipt",
+    "list_skills",
+    "read_docs",
+    "view_recycle_bin",
+})
+
+
+def _eco_pruned_result(tool_name: str) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "eco_pruned": True,
+        "error": f"'{tool_name}' is paused in Cost-Efficient Mode to save tokens; use core tools or `/cost off`.",
+    }
 
 
 def format_permissions_summary(perms: AIPermissions) -> str:
@@ -1024,30 +1053,37 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
         return _perm_denied("write", name), False
     if spec.permission == "admin" and not perms.admin:
         return _perm_denied("admin", name), False
+    if cfg.cost_efficient_mode and name in ECO_PRUNED_TOOLS:
+        return _eco_pruned_result(name), False
 
     try:
         if name == "run_tool":
             target = str(args.get("name", "")).strip()
+            allowed_avail = [
+                s.name
+                for s in TOOL_SPECS
+                if s.name != "run_tool"
+                and not (cfg.cost_efficient_mode and s.name in ECO_PRUNED_TOOLS)
+                and not (
+                    (s.permission == "open" and not perms.open)
+                    or (s.permission == "read" and not perms.read)
+                    or (s.permission == "write" and not perms.write)
+                    or (s.permission == "admin" and not perms.admin)
+                )
+            ]
+            if target in ("?", "list", "help"):
+                return {"ok": True, "available": allowed_avail}, False
             if not target or target == "run_tool":
-                return {"ok": False, "error": "Provide a valid target tool name."}, False
+                return {"ok": False, "error": "Provide a valid target tool name.", "available": allowed_avail}, False
             tspec = TOOL_SPEC_BY_NAME.get(target)
             if tspec is None:
-                allowed_avail = [
-                    s.name
-                    for s in TOOL_SPECS
-                    if s.name != "run_tool"
-                    and not (
-                        (s.permission == "open" and not perms.open)
-                        or (s.permission == "read" and not perms.read)
-                        or (s.permission == "write" and not perms.write)
-                        or (s.permission == "admin" and not perms.admin)
-                    )
-                ]
                 return {
                     "ok": False,
                     "error": f"Unknown tool: {target}",
                     "available": allowed_avail,
                 }, False
+            if cfg.cost_efficient_mode and target in ECO_PRUNED_TOOLS:
+                return _eco_pruned_result(target), False
             target_args = args.get("args") if isinstance(args.get("args"), dict) else {}
             res, end_flag = execute_tool(target, target_args, cfg)
             if not res.get("ok") and "permission" not in str(res.get("error", "")).lower():

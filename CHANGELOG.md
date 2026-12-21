@@ -6,6 +6,24 @@ All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open
 
 ---
 
+## v4.0.1 — 2026-12-21
+**Small Update: Cross-Provider Token Optimization, Boilerplate Stripping, Grouped Cheat-Sheet, and Aggressive Cost-Efficient (Eco) Mode (Manual Mode Untouched).**
+
+### Improved (Normal Mode & All 6 AI Providers — Zero Weakening)
+- **Default `PREFERENCES.md` & `MEMORY.md` boilerplate stripping (`memory.py`)**: strips untouched template lines in both AI prompts (`2,661 → 1,622` chars with defaults, **-39.0%**) and `read_preferences`/`read_memory` tool outputs (`"(defaults)"` when untouched) while keeping every custom user preference and memory note 100% intact.
+- **1-line grouped `Cheat-sheet(run_tool)` (`ai_agent.py`)**: replaces the ~545-character inactive tool dump with 1 concise permission-filtered line (`run_tool(name="?")` lists all allowed tools dynamically on request), strictly enforcing OFF permission bans (`Open`/`Read`/`Write`/`Admin`).
+- **Wire compression across Cohere, Gemini, Cloudflare Workers AI, Groq, OpenRouter & Custom (`ai_providers.py`)**:
+  - **OpenRouter & Anthropic**: multi-point ephemeral `cache_control` across system prompt, trailing static `tools` item, and penultimate history turn (`len >= 5`), each with independent learned HTTP 400/422 fallback sets.
+  - **All OpenAI-compatible & Cohere**: compacts assistant `tool_calls` JSON arguments (`separators=(",",":")`) and JSON tool outputs on the wire without mutating caller history; prunes stale Cohere `tool_plan` fields beyond the last 2 messages.
+  - **Gemini**: slims TOON `functionResponse` payloads (`{"t": ...}`), compacts turn parts, strips stray non-thought `<think>` tags, and preserves `thoughtSignature` verbatim.
+- **Expanded TOON-TSV, stale masking & pointer stubs**: added TOON-TSV rows for `discover_drives` and `find_duplicates`, masked older bulky `search_tool`/`inspect_site`/`music_audit`/`disk_stats` outputs cleanly in multi-turn history, and enabled oversized output pointer stubs across both Normal (>8k) and Eco (>3.5k) modes.
+- **Measured turn-1 reduction (Normal Mode, OpenRouter/OpenAI/Cohere with default docs)**: `3,954 → 2,951` chars (~988 → **~737 tok**, **-25.4%** below v4.0.0 with identical capabilities).
+
+### Improved (Aggressive Cost-Efficient Mode — OFF by Default)
+- **Single meta-tool schema + pruned Eco helpers**: when Cost-Efficient Mode is ON, sends **only `run_tool`** (`1,329 → 242` chars on OpenAI/Cohere, **238** on Gemini — **-74.0%** schema tokens vs v4.0.0 Eco), prunes 17 heavy/secondary convenience helpers (`ECO_PRUNED_TOOLS`) cleanly without errors, collapses custom `PREFERENCES.md`/`MEMORY.md` to 1 short line (`<=140` chars), disables thinking tokens completely, tightens output caps (`list_directory` 40, `find_files` 25, `folder_tree` 40 lines, `read_file` 2,000 chars, `run_shell_command` 1,200/500, `search_tool` 3, `search_text` 15, `inspect_site` 1,200), auto-summarizes sooner (`6` msgs / `3,500` chars / `keep_recent=3`), and lowers total turn-1 prompt+tools to **1,488 chars (~372 tokens, -52.5% vs v4.0.0 Eco)** while keeping cute ~20s coffee breaks. *Manual Mode was not touched.*
+
+---
+
 ## v4.0.0 — 2026-12-21
 **4th Stable Release: Refined Normal-Mode AI Token Efficiency (Zero Weakening of Functionality).**
 
@@ -16,6 +34,19 @@ All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open
 - **Measured Normal-mode 3-round comparison (`"check my music folder"`, Cost-Efficient Mode OFF)**:
   - **v3.9.9**: `5,418 → 5,986 → 6,953` chars (~1,354 → ~1,496 → ~1,738 tok)
   - **v4.0.0**: `3,209 → 3,674 → 4,626` chars (~802 → ~918 → ~1,156 tok) — **-40.8% Round 1 / -38.6% Round 2 / -33.5% Round 3**
+
+### Added (Universal All-Provider Token-Reduction Stack — Cohere, Gemini, Cloudflare, Groq, OpenRouter & Custom)
+- **TOON-TSV & raw text wire format**: serializes `list_directory`, `find_files`, `scan_directory`, and `search_tool` as tab-delimited TOON rows (`2,582 → 1,104` chars on 25 MP3s, **-57.2% vs raw / -20.7% vs col JSON**; `find_files` **-62.1% vs raw**) and sends `read_file`/`folder_tree` without JSON `\n`/`\"` double-escaping across all 6 providers (Gemini receives compact `{"ok":true,"toon":...}`).
+- **Repeated `read_file` deduplication**: tracks `(path, start_line, max_lines, mtime_ns, size)` against live untrimmed history across all providers; unchanged re-reads emit a 1-line stub (**-94.5%**: `2,349 → 129 chars`) and auto-refresh on file edits or history trimming.
+- **RTK-style shell output compression (`run_shell_command`)**: strips ANSI/progress overwrites, collapses 3+ repeated lines, removes `git status` boilerplate hints, and collapses passing noise in `pytest`/`unittest`/`npm test`/`cargo test`/`go test` (**-93.0%** on 40 passing + 1 fail) while keeping every failure/error verbatim.
+- **Oversized output pointer stubs**: Normal-mode tool outputs >8,000 chars save in full to `dysfunc-data/tool_<name>_<hash>.log` (or `0700` temp cache) and return a 3,000-char preview + path (**-77.4%** on 15.6k logs).
+- **Prefix-cache-stable tool rounds**: keeps `system_prompt` and `tools` byte-identical across tool rounds within the same turn (only rebuilding on a new turn or after summarization) so KV prefix caching hits across **Groq, OpenRouter, Gemini, Cloudflare Workers AI, Cohere, and Custom** endpoints.
+- **Provider-wide reasoning cleanup (with HTTP 400/422 fallbacks)**:
+  - **OpenRouter**: sends `reasoning: {"effort": "low", "exclude": true}` when thinking is OFF on modern reasoning models (expanded detection incl. `gpt-oss`, `qwen3`, `claude-3.7/4`, `gemini-2.5`, `deepseek-r1`, `glm-4.5/5`, `magistral`, `nemotron`) with fallback to `reasoning_effort: "low"` → omitted.
+  - **Groq**: sends `reasoning_format: "parsed"` + `reasoning_effort: "low"` (when OFF) on reasoning models with automatic HTTP 400/422 fallback.
+  - **Gemini**: sends `thinkingBudget: 0` when thinking is OFF (with HTTP 400/422 fallback to `includeThoughts: false`) while preserving encrypted `thoughtSignature` parts verbatim.
+  - **Cohere**: prunes old `{"type": "thinking"}` blocks from prior assistant messages on the wire without mutating caller history.
+  - **Cloudflare Workers AI & Custom OpenAI-compatible**: automatic `cache_control`, `reasoning_effort: "low"` (when OFF), and `<think>...</think>` stripping into `resp.thinking` so old reasoning chains never bloat follow-up turns on any provider.
 
 ## v3.9.9 — 2026-12-21
 **Middle Update: Ultra-Lean AI Token Costs, Friendly Voice & Full Style Control, Cost-Efficient Mode, Saved JSON History, and Smarter Tool Safety.**

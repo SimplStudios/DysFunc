@@ -165,7 +165,7 @@ cat <<'EOF'
         |___/
 
   ╔════════════════════════════════════════════════════════╗
-  ║  Welcome to DysFunction  ·  v4.0.0                     ║
+  ║  Welcome to DysFunction  ·  v4.0.1                     ║
   ║  by SimplStudios  ·  Organize your digital life        ║
   ╚════════════════════════════════════════════════════════╝
 EOF

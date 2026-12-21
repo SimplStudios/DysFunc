@@ -628,6 +628,111 @@ def _safe_parse_args(raw_args: Any) -> dict[str, Any]:
     return {}
 
 
+_THINK_TAG_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+
+
+def _strip_think_tags(text: str) -> tuple[str, list[str]]:
+    """Extract <think>...</think> blocks so old reasoning chains are never re-sent in chat history."""
+    if not text or "<think" not in text.lower():
+        return text, []
+    found: list[str] = []
+
+    def _collect(m: re.Match[str]) -> str:
+        inner = m.group(1).strip()
+        if inner:
+            found.append(inner)
+        return ""
+
+    cleaned = _THINK_TAG_RE.sub(_collect, text).strip()
+    return cleaned, found
+
+
+def _compact_tool_calls_list(raw_tcs: list[Any]) -> list[dict[str, Any]]:
+    """Serialize assistant tool_calls with whitespace-free JSON arguments across providers."""
+    clean_tcs: list[dict[str, Any]] = []
+    for idx, tc in enumerate(raw_tcs):
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function", {}) if isinstance(tc.get("function"), dict) else {}
+        name = str(fn.get("name", ""))
+        args = _safe_parse_args(fn.get("arguments"))
+        cid = str(tc.get("id") or f"call_{idx}_{name}")
+        clean_tcs.append({
+            "id": cid,
+            "type": str(tc.get("type") or "function"),
+            "function": {"name": name, "arguments": json.dumps(args, separators=(",", ":"), ensure_ascii=False)},
+        })
+    return clean_tcs
+
+
+def _compact_json_str_if_json(text: str) -> str:
+    s = text.strip()
+    if not s or (not (s.startswith("{") and s.endswith("}")) and not (s.startswith("[") and s.endswith("]"))):
+        return text
+    try:
+        parsed = json.loads(s)
+        compacted = json.dumps(parsed, separators=(",", ":"), ensure_ascii=False)
+        return compacted if len(compacted) < len(text) else text
+    except json.JSONDecodeError:
+        return text
+
+
+def _prune_cohere_thinking_blocks(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop old thinking blocks, stale tool_plan text, and JSON whitespace on the wire (never mutates caller history)."""
+    out: list[dict[str, Any]] = []
+    recent_cutoff = max(0, len(messages) - 2)
+    for idx, m in enumerate(messages):
+        if not isinstance(m, dict):
+            out.append(m)
+            continue
+        role = m.get("role")
+        if role == "tool" and isinstance(m.get("content"), str):
+            comp = _compact_json_str_if_json(m["content"])
+            out.append({**m, "content": comp} if comp != m["content"] else m)
+            continue
+        if role != "assistant":
+            out.append(m)
+            continue
+        nm = dict(m)
+        changed = False
+        if idx < recent_cutoff and "tool_plan" in nm:
+            nm.pop("tool_plan", None)
+            changed = True
+        if isinstance(nm.get("tool_calls"), list):
+            comp_tcs = _compact_tool_calls_list(nm["tool_calls"])
+            if comp_tcs != nm["tool_calls"]:
+                nm["tool_calls"] = comp_tcs
+                changed = True
+        content = nm.get("content")
+        if isinstance(content, list):
+            kept: list[Any] = []
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "thinking":
+                    changed = True
+                    continue
+                if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str) and "<think" in b["text"].lower():
+                    cleaned, _ = _strip_think_tags(b["text"])
+                    changed = True
+                    if cleaned:
+                        kept.append({**b, "text": cleaned})
+                    continue
+                kept.append(b)
+            if changed:
+                if kept:
+                    nm["content"] = kept
+                else:
+                    nm.pop("content", None)
+        elif isinstance(content, str) and "<think" in content.lower():
+            cleaned, _ = _strip_think_tags(content)
+            changed = True
+            if cleaned:
+                nm["content"] = cleaned
+            else:
+                nm.pop("content", None)
+        out.append(nm if changed else m)
+    return out
+
+
 def call_cohere(
     api_key: str,
     model: str,
@@ -636,7 +741,7 @@ def call_cohere(
     thinking_enabled: bool = True,
     exclude_tools: set[str] | None = None,
 ) -> AIResponse:
-    """Call Cohere v2 Chat API with tool calling and optional thinking block support."""
+    """Call Cohere v2 Chat API with tool calling, pruned prior thinking/tool_plan, compact args & thinking control."""
     url = "https://api.cohere.com/v2/chat"
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -647,7 +752,7 @@ def call_cohere(
     co_tools = build_cohere_tools(exclude_tools)
     payload: dict[str, Any] = {
         "model": model,
-        "messages": messages,
+        "messages": _prune_cohere_thinking_blocks(messages),
     }
     if co_tools:
         payload["tools"] = co_tools
@@ -659,6 +764,7 @@ def call_cohere(
 
     thinking_parts: list[str] = []
     text_parts: list[str] = []
+    clean_content: list[dict[str, Any]] = []
     content = message.get("content")
     if isinstance(content, list):
         for block in content:
@@ -668,28 +774,46 @@ def call_cohere(
             if btype == "thinking" and block.get("thinking"):
                 thinking_parts.append(str(block["thinking"]))
             elif btype == "text" and block.get("text"):
-                text_parts.append(str(block["text"]))
+                cleaned, extracted = _strip_think_tags(str(block["text"]))
+                thinking_parts.extend(extracted)
+                if cleaned:
+                    text_parts.append(cleaned)
+                    clean_content.append({**block, "text": cleaned})
+            else:
+                clean_content.append(block)
     elif isinstance(content, str):
-        text_parts.append(content)
+        cleaned, extracted = _strip_think_tags(content)
+        thinking_parts.extend(extracted)
+        if cleaned:
+            text_parts.append(cleaned)
 
     tool_calls: list[ToolCall] = []
     raw_tcs = message.get("tool_calls") or []
-    for tc in raw_tcs:
+    clean_tcs: list[dict[str, Any]] = []
+    for idx, tc in enumerate(raw_tcs):
         if not isinstance(tc, dict):
             continue
-        fn = tc.get("function", {})
+        fn = tc.get("function", {}) if isinstance(tc.get("function"), dict) else {}
         name = str(fn.get("name", ""))
         args = _safe_parse_args(fn.get("arguments"))
-        tool_calls.append(ToolCall(call_id=str(tc.get("id", name)), name=name, arguments=args))
+        cid = str(tc.get("id") or f"{name}_{idx}")
+        tool_calls.append(ToolCall(call_id=cid, name=name, arguments=args))
+        clean_tcs.append({
+            "id": cid,
+            "type": str(tc.get("type") or "function"),
+            "function": {"name": name, "arguments": json.dumps(args, separators=(",", ":"), ensure_ascii=False)},
+        })
 
     assistant_turn: dict[str, Any] = {"role": "assistant"}
     if message.get("tool_plan"):
         thinking_parts.append(str(message["tool_plan"]))
         assistant_turn["tool_plan"] = message["tool_plan"]
-    if raw_tcs:
-        assistant_turn["tool_calls"] = raw_tcs
-    if content:
-        assistant_turn["content"] = content
+    if clean_tcs:
+        assistant_turn["tool_calls"] = clean_tcs
+    if isinstance(content, list) and clean_content:
+        assistant_turn["content"] = clean_content
+    elif isinstance(content, str) and text_parts:
+        assistant_turn["content"] = "\n".join(text_parts).strip()
 
     return AIResponse(
         text="\n".join(text_parts).strip(),
@@ -697,6 +821,37 @@ def call_cohere(
         tool_calls=tool_calls,
         raw_content=assistant_turn,
     )
+
+
+def _compact_gemini_wire_contents(contents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip bloated empty fields on Gemini wire turns while keeping thoughtSignature intact."""
+    out: list[dict[str, Any]] = []
+    for turn in contents:
+        if not isinstance(turn, dict):
+            out.append(turn)
+            continue
+        parts = turn.get("parts")
+        if not isinstance(parts, list):
+            out.append(turn)
+            continue
+        new_parts: list[Any] = []
+        changed = False
+        for p in parts:
+            if not isinstance(p, dict):
+                new_parts.append(p)
+                continue
+            if "text" in p and isinstance(p["text"], str) and "<think" in p["text"].lower() and not p.get("thought"):
+                cleaned, _ = _strip_think_tags(p["text"])
+                changed = True
+                if cleaned:
+                    new_parts.append({**p, "text": cleaned})
+                elif "thoughtSignature" in p or "functionCall" in p:
+                    np = {k: v for k, v in p.items() if k != "text"}
+                    new_parts.append(np)
+                continue
+            new_parts.append(p)
+        out.append({**turn, "parts": new_parts} if changed else turn)
+    return out
 
 
 def call_gemini(
@@ -708,7 +863,7 @@ def call_gemini(
     thinking_enabled: bool = True,
     exclude_tools: set[str] | None = None,
 ) -> AIResponse:
-    """Call Gemini REST generateContent API with function declarations & optional thinking thoughts."""
+    """Call Gemini REST generateContent API with static prefix alignment & thinkingBudget=0 fallback when off."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     headers = {
         "x-goog-api-key": api_key,
@@ -716,17 +871,31 @@ def call_gemini(
         "User-Agent": f"DysFunction/{__version__}",
     }
     ge_tools = build_gemini_tools(exclude_tools)
-    payload: dict[str, Any] = {
-        "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "contents": contents,
-        "generationConfig": {
-            "thinkingConfig": {"includeThoughts": bool(thinking_enabled)},
-        },
-    }
-    if ge_tools and ge_tools[0].get("functionDeclarations"):
-        payload["tools"] = ge_tools
-
-    data = http_post(url, headers, payload, 90.0)
+    wire_contents = _compact_gemini_wire_contents(contents)
+    use_budget = (not thinking_enabled) and (model not in _NO_THINKING_BUDGET_MODELS)
+    data: dict[str, Any] | None = None
+    for _attempt in range(2):
+        think_cfg: dict[str, Any] = {"includeThoughts": bool(thinking_enabled)}
+        if use_budget:
+            think_cfg["thinkingBudget"] = 0
+        payload: dict[str, Any] = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": wire_contents,
+            "generationConfig": {"thinkingConfig": think_cfg},
+        }
+        if ge_tools and ge_tools[0].get("functionDeclarations"):
+            payload["tools"] = ge_tools
+        try:
+            data = http_post(url, headers, payload, 90.0)
+            break
+        except ProviderError as exc:
+            if use_budget and exc.status_code in (400, 422):
+                _NO_THINKING_BUDGET_MODELS.add(model)
+                use_budget = False
+                continue
+            raise
+    if data is None:
+        raise ProviderError("Gemini request failed.", category="bad_request")
     candidates = data.get("candidates") or []
     if not candidates:
         raise ProviderError(
@@ -748,13 +917,17 @@ def call_gemini(
         if part.get("thought") and part.get("text"):
             thinking_parts.append(str(part["text"]))
         elif "text" in part and part.get("text"):
-            text_parts.append(str(part["text"]))
+            cleaned, extracted = _strip_think_tags(str(part["text"]))
+            thinking_parts.extend(extracted)
+            if cleaned:
+                text_parts.append(cleaned)
         if "functionCall" in part:
             fc = part["functionCall"]
             name = str(fc.get("name", ""))
             args = fc.get("args") if isinstance(fc.get("args"), dict) else {}
             tool_calls.append(ToolCall(call_id=f"{name}_{idx}", name=name, arguments=args))
 
+    # Preserve parts verbatim for Gemini (keeps encrypted thoughtSignature/signature valid across turns).
     return AIResponse(
         text="\n".join(text_parts).strip(),
         thinking="\n".join(thinking_parts).strip(),
@@ -764,46 +937,147 @@ def call_gemini(
 
 
 _NO_CACHE_CONTROL_ENDPOINTS: set[tuple[str, str]] = set()
+_NO_TOOLS_CACHE_CONTROL_ENDPOINTS: set[tuple[str, str]] = set()
+_NO_MSG_CACHE_CONTROL_ENDPOINTS: set[tuple[str, str]] = set()
 _NO_REASONING_EFFORT_ENDPOINTS: set[tuple[str, str]] = set()
+_NO_REASONING_FORMAT_ENDPOINTS: set[tuple[str, str]] = set()
+_NO_OPENROUTER_REASONING_ENDPOINTS: set[tuple[str, str]] = set()
+_NO_THINKING_BUDGET_MODELS: set[str] = set()
 
 
 def reset_provider_compat_caches() -> None:
     """Clear learned endpoint fallback caches (useful in tests or after proxy changes)."""
     _NO_CACHE_CONTROL_ENDPOINTS.clear()
+    _NO_TOOLS_CACHE_CONTROL_ENDPOINTS.clear()
+    _NO_MSG_CACHE_CONTROL_ENDPOINTS.clear()
     _NO_REASONING_EFFORT_ENDPOINTS.clear()
+    _NO_REASONING_FORMAT_ENDPOINTS.clear()
+    _NO_OPENROUTER_REASONING_ENDPOINTS.clear()
+    _NO_THINKING_BUDGET_MODELS.clear()
 
 
 def _is_reasoning_model(model: str) -> bool:
     low = (model or "").lower()
-    return any(tok in low for tok in ("gpt-oss", "o1-", "o3-", "o4-", "/o1", "/o3", "/o4", "-r1", "deepseek-r1", "qwq", "reasoner", "thinking"))
+    return any(
+        tok in low
+        for tok in (
+            "gpt-oss",
+            "o1-",
+            "o3-",
+            "o4-",
+            "/o1",
+            "/o3",
+            "/o4",
+            "gpt-5",
+            "-r1",
+            "deepseek-r1",
+            "qwq",
+            "qwen3",
+            "gemini-2.5",
+            "claude-3.7",
+            "claude-4",
+            "sonnet-4",
+            "opus-4",
+            "magistral",
+            "nemotron",
+            "glm-4.5",
+            "glm-5",
+            "reasoner",
+            "thinking",
+        )
+    )
 
 
-def _with_cache_control(messages: list[dict[str, Any]], chat_url: str) -> tuple[list[dict[str, Any]], bool]:
+def _compact_openai_wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Compact tool_call JSON arguments, strip stray <think> tags & compact JSON tool outputs without mutating history."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        if not isinstance(m, dict):
+            out.append(m)
+            continue
+        role = m.get("role")
+        nm = dict(m)
+        changed = False
+        if role == "assistant":
+            if isinstance(nm.get("tool_calls"), list):
+                comp_tcs = _compact_tool_calls_list(nm["tool_calls"])
+                if comp_tcs != nm["tool_calls"]:
+                    nm["tool_calls"] = comp_tcs
+                    changed = True
+            if isinstance(nm.get("content"), str) and "<think" in nm["content"].lower():
+                cleaned, _ = _strip_think_tags(nm["content"])
+                nm["content"] = cleaned if cleaned else None
+                changed = True
+        elif role == "tool" and isinstance(nm.get("content"), str):
+            comp_c = _compact_json_str_if_json(nm["content"])
+            if comp_c != nm["content"]:
+                nm["content"] = comp_c
+                changed = True
+        out.append(nm if changed else m)
+    return out
+
+
+def _with_cache_control(
+    messages: list[dict[str, Any]],
+    chat_url: str,
+    *,
+    attach_sys_bp: bool = True,
+    attach_msg_bp: bool = False,
+) -> tuple[list[dict[str, Any]], bool, bool]:
     """
-    Attach ephemeral cache_control on system text block for caching providers or long prompts.
-    Never mutates the caller's messages list. Returns (payload_messages, applied).
+    Attach ephemeral cache_control on system text block (and optional penultimate history turn on OpenRouter).
+    Never mutates caller's messages list. Returns (payload_messages, sys_applied, msg_applied).
     """
     if not messages:
-        return messages, False
-    first = messages[0]
-    if not isinstance(first, dict) or first.get("role") != "system" or not isinstance(first.get("content"), str):
-        return messages, False
-    sys_text = first["content"]
+        return messages, False, False
+    out = list(messages)
+    sys_applied = False
+    msg_applied = False
+    first = out[0]
     host_l = (chat_url or "").lower()
-    should_attach = ("openrouter.ai" in host_l) or ("anthropic" in host_l) or (len(sys_text) >= 1200)
-    if not should_attach:
-        return messages, False
-    updated_first = {
-        **first,
-        "content": [
-            {
-                "type": "text",
-                "text": sys_text,
-                "cache_control": {"type": "ephemeral"},
+    if attach_sys_bp and isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str):
+        sys_text = first["content"]
+        should_attach = ("openrouter.ai" in host_l) or ("anthropic" in host_l) or (len(sys_text) >= 1200)
+        if should_attach:
+            out[0] = {
+                **first,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": sys_text,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ],
             }
-        ],
-    }
-    return [updated_first, *messages[1:]], True
+            sys_applied = True
+    if attach_msg_bp and len(out) >= 5:
+        for idx in range(len(out) - 2, 0, -1):
+            m = out[idx]
+            if isinstance(m, dict) and m.get("role") in ("user", "tool") and isinstance(m.get("content"), str) and m["content"]:
+                out[idx] = {
+                    **m,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": m["content"],
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                }
+                msg_applied = True
+                break
+    return out, sys_applied, msg_applied
+
+
+def _with_tools_cache_control(tools: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    """Attach ephemeral cache_control on the trailing static tool schema so system+tools prefix caches together."""
+    if not tools:
+        return tools, False
+    copied = list(tools)
+    last = dict(copied[-1])
+    last["cache_control"] = {"type": "ephemeral"}
+    copied[-1] = last
+    return copied, True
 
 
 def call_openai_compat(
@@ -817,7 +1091,7 @@ def call_openai_compat(
     auth_required: bool = True,
     exclude_tools: set[str] | None = None,
 ) -> AIResponse:
-    """Call any OpenAI-compatible Chat Completions endpoint with automatic cache_control & reasoning_effort 400/422 fallback."""
+    """Call any OpenAI-compatible Chat Completions endpoint with multi-point cache_control, compact wire JSON, reasoning & <think> stripping + 400/422 fallbacks."""
     if auth_required and not api_key:
         raise ProviderError(
             "API key is required for this provider.",
@@ -836,25 +1110,47 @@ def call_openai_compat(
         headers.update(extra_headers)
 
     oa_tools = build_openai_tools(exclude_tools)
+    wire_msgs = _compact_openai_wire_messages(messages)
     ep_key = (chat_url, model)
+    host_l = (chat_url or "").lower()
+    is_openrouter = "openrouter.ai" in host_l
+    is_anthropic = "anthropic" in host_l
+    is_groq = "api.groq.com" in host_l
+    is_reasoner = _is_reasoning_model(model)
+
     use_cc = ep_key not in _NO_CACHE_CONTROL_ENDPOINTS
-    use_re = (not thinking_enabled) and _is_reasoning_model(model) and (ep_key not in _NO_REASONING_EFFORT_ENDPOINTS)
+    use_tools_cc = (is_openrouter or is_anthropic) and bool(oa_tools) and (ep_key not in _NO_TOOLS_CACHE_CONTROL_ENDPOINTS)
+    use_msg_cc = is_openrouter and (len(wire_msgs) >= 5) and (ep_key not in _NO_MSG_CACHE_CONTROL_ENDPOINTS)
+    use_or_reasoning = is_openrouter and (not thinking_enabled) and is_reasoner and (ep_key not in _NO_OPENROUTER_REASONING_ENDPOINTS)
+    use_re = (not use_or_reasoning) and (not thinking_enabled) and is_reasoner and (ep_key not in _NO_REASONING_EFFORT_ENDPOINTS)
+    use_rf = is_groq and is_reasoner and (ep_key not in _NO_REASONING_FORMAT_ENDPOINTS)
 
     data: dict[str, Any] | None = None
-    for _attempt in range(3):
-        send_msgs = messages
-        applied_cc = False
-        if use_cc:
-            send_msgs, applied_cc = _with_cache_control(messages, chat_url)
+    for _attempt in range(7):
+        send_msgs, applied_cc, applied_msg_cc = _with_cache_control(
+            wire_msgs,
+            chat_url,
+            attach_sys_bp=use_cc,
+            attach_msg_bp=use_msg_cc,
+        )
+        send_tools = oa_tools
+        applied_tools_cc = False
+        if send_tools and use_tools_cc:
+            send_tools, applied_tools_cc = _with_tools_cache_control(send_tools)
+
         payload: dict[str, Any] = {
             "model": model,
             "messages": send_msgs,
         }
-        if oa_tools:
-            payload["tools"] = oa_tools
+        if send_tools:
+            payload["tools"] = send_tools
             payload["tool_choice"] = "auto"
-        if use_re:
+        if use_or_reasoning:
+            payload["reasoning"] = {"effort": "low", "exclude": True}
+        elif use_re:
             payload["reasoning_effort"] = "low"
+        if use_rf:
+            payload["reasoning_format"] = "parsed"
         try:
             data = http_post(chat_url, headers, payload, 90.0)
             break
@@ -862,19 +1158,57 @@ def call_openai_compat(
             if exc.status_code not in (400, 422):
                 raise
             err_l = (str(exc) + " " + (exc.cause or "")).lower()
+            no_reasoning_pending = (not use_re and not use_or_reasoning and not use_rf)
+            if applied_tools_cc and ("tool" in err_l or "function" in err_l):
+                _NO_TOOLS_CACHE_CONTROL_ENDPOINTS.add(ep_key)
+                use_tools_cc = False
+                continue
+            if applied_msg_cc and (
+                "cache_control" in err_l
+                or "content" in err_l
+                or "string" in err_l
+                or "array" in err_l
+                or no_reasoning_pending
+            ):
+                _NO_MSG_CACHE_CONTROL_ENDPOINTS.add(ep_key)
+                use_msg_cc = False
+                continue
+            if applied_tools_cc and (
+                "cache_control" in err_l
+                or "additional" in err_l
+                or "extra" in err_l
+                or no_reasoning_pending
+            ):
+                _NO_TOOLS_CACHE_CONTROL_ENDPOINTS.add(ep_key)
+                use_tools_cc = False
+                continue
             if applied_cc and (
                 "cache_control" in err_l
                 or "content" in err_l
                 or "string" in err_l
                 or "array" in err_l
-                or not use_re
+                or no_reasoning_pending
             ):
                 _NO_CACHE_CONTROL_ENDPOINTS.add(ep_key)
                 use_cc = False
                 continue
+            if use_rf and ("reasoning_format" in err_l or (not use_re and not use_or_reasoning)):
+                _NO_REASONING_FORMAT_ENDPOINTS.add(ep_key)
+                use_rf = False
+                continue
+            if use_or_reasoning:
+                _NO_OPENROUTER_REASONING_ENDPOINTS.add(ep_key)
+                use_or_reasoning = False
+                if ep_key not in _NO_REASONING_EFFORT_ENDPOINTS:
+                    use_re = True
+                continue
             if use_re:
                 _NO_REASONING_EFFORT_ENDPOINTS.add(ep_key)
                 use_re = False
+                continue
+            if use_rf:
+                _NO_REASONING_FORMAT_ENDPOINTS.add(ep_key)
+                use_rf = False
                 continue
             raise
     if data is None:
@@ -898,14 +1232,20 @@ def call_openai_compat(
     raw_content = message.get("content")
     text_parts: list[str] = []
     if isinstance(raw_content, str):
-        text_parts.append(raw_content)
+        cleaned, extracted = _strip_think_tags(raw_content)
+        thinking_parts.extend(extracted)
+        if cleaned:
+            text_parts.append(cleaned)
     elif isinstance(raw_content, list):
         for block in raw_content:
             if isinstance(block, dict):
                 if block.get("type") in ("reasoning", "thinking") and block.get("text"):
                     thinking_parts.append(str(block["text"]))
                 elif block.get("type") == "text" and block.get("text"):
-                    text_parts.append(str(block["text"]))
+                    cleaned, extracted = _strip_think_tags(str(block["text"]))
+                    thinking_parts.extend(extracted)
+                    if cleaned:
+                        text_parts.append(cleaned)
 
     tool_calls: list[ToolCall] = []
     raw_tcs = message.get("tool_calls") or []

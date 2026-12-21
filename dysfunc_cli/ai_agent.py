@@ -5,11 +5,13 @@ from __future__ import annotations
 from contextlib import contextmanager
 import difflib
 import getpass
+import hashlib
 import json
 import os
 import re
 import select
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -35,7 +37,7 @@ from .ai_providers import (
     format_error_diagnosis,
 )
 from .ai_skills import format_skills_for_prompt, list_all_skills
-from .ai_tools import TOOL_SPECS, execute_tool, format_permissions_summary, format_tool_call_preview
+from .ai_tools import ECO_PRUNED_TOOLS, TOOL_SPECS, execute_tool, format_permissions_summary, format_tool_call_preview
 from .ascii_art import Style, render_section_header, terminal_width
 from .config import (
     BUILTIN_PROVIDERS,
@@ -81,6 +83,7 @@ from .memory import (
     get_memory_path,
     get_preferences_path,
     read_doc,
+    strip_default_boilerplate,
     update_doc,
 )
 from .platform_check import get_os_display_name
@@ -93,6 +96,7 @@ from .web_search import inspect_site, provider_has_native_search, tavily_search
 
 MAX_TOOL_ROUNDS = 20
 _SESSION_DOC_FPS: dict[int, tuple[tuple[int, int] | None, tuple[int, int] | None, tuple[int, int] | None]] = {}
+_SESSION_READ_CACHE: dict[int, dict[tuple[str, int | None, int | None], tuple[int, int, str]]] = {}
 
 
 _ALWAYS_TOOLS: frozenset[str] = frozenset({"run_tool"})
@@ -176,12 +180,15 @@ def _kw_matches(kw: str, text: str) -> bool:
 def _active_permitted_tool_names(cfg: DysFuncConfig, model: str) -> list[str]:
     perms = cfg.permissions
     native_search = provider_has_native_search(cfg.provider.lower(), model)
+    eco = bool(cfg.cost_efficient_mode)
     allowed: list[str] = []
     for spec in TOOL_SPECS:
         p = spec.permission
         if (p == "open" and not perms.open) or (p == "read" and not perms.read) or (p == "write" and not perms.write) or (p == "admin" and not perms.admin):
             continue
         if spec.name == "search_tool" and native_search:
+            continue
+        if eco and spec.name in ECO_PRUNED_TOOLS:
             continue
         allowed.append(spec.name)
     return allowed
@@ -196,9 +203,13 @@ def _excluded_tools_for_cfg(
     is_boot_turn: bool = False,
     last_assistant_text: str = "",
 ) -> set[str]:
-    """Load only run_tool + turn-1 boot + intent/path/context-matched permitted schemas."""
+    """Load only run_tool in Eco Mode, or focused permitted topic/boot/context schemas in Normal Mode."""
     allowed = set(_active_permitted_tool_names(cfg, model))
     keep = set(_ALWAYS_TOOLS) & allowed
+    all_names = set(_ALL_TOOL_NAMES)
+    if cfg.cost_efficient_mode:
+        # Eco Mode sends ONLY the single run_tool meta-tool schema to slash per-turn schema tokens!
+        return all_names - keep
     if is_boot_turn:
         keep |= (set(_BOOT_TOOLS) & allowed)
     if history_tools:
@@ -225,7 +236,6 @@ def _excluded_tools_for_cfg(
         for nm in _ALL_TOOL_NAMES:
             if nm in allowed and nm != "run_tool" and nm not in _BOOT_TOOLS and nm in last_assistant_text:
                 keep.add(nm)
-    all_names = set(_ALL_TOOL_NAMES)
     return all_names - keep
 
 
@@ -405,12 +415,17 @@ def _build_casual_prompt(cfg: DysFuncConfig, cwd: Path, *, boot_req: bool, inclu
     )
     mem_block = ""
     if include_memory:
-        mc = format_memory_context(cwd, compact_headers=True)
+        mc = format_memory_context(
+            cwd,
+            compact_headers=True,
+            strip_defaults=True,
+            eco=cfg.cost_efficient_mode,
+        )
         if mc:
             mem_block = f"\n{mc}"
     base = (
         f"{__app_name__} AI v{__version__} (SimplStudios) — warm, friendly file organizer. "
-        f"Match their vibe; PREFERENCES.md sets how you talk (/prefs).\n"
+        f"Match their excitement; PREFERENCES.md sets how you talk (/prefs).\n"
         f"{get_os_display_name()} | {cwd} | {pstr}{mem_block}"
     )
     if boot_req:
@@ -420,6 +435,28 @@ def _build_casual_prompt(cfg: DysFuncConfig, cwd: Path, *, boot_req: bool, inclu
             + "(skip any already called this turn)."
         )
     return base
+
+
+_CHEATSHEET_CORE_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("list_directory", "find_files", "disk_stats", "music_audit"),
+    ("read_file", "search_text", "file_info", "find_duplicates"),
+    ("write_file", "create_directory", "edit_file", "patch_file", "delete_files", "organize_files"),
+    ("check_command_job", "wait_for_command", "stop_command_job"),
+)
+
+
+def _format_tool_cheatsheet(allowed_set: set[str], prompt_named: set[str], *, eco: bool) -> str:
+    """Build 1 short permission-safe cheat-sheet line instead of dumping every extra tool name."""
+    groups: list[str] = []
+    for grp in _CHEATSHEET_CORE_GROUPS:
+        items = [t for t in grp if t in allowed_set and t not in prompt_named]
+        if items:
+            groups.append(",".join(items))
+    if not groups:
+        return ""
+    if eco:
+        return f"Eco(run_tool): {'|'.join(groups)}\n"
+    return f"Cheat-sheet(run_tool): {'|'.join(groups)} (+'?')\n"
 
 
 def build_system_prompt(
@@ -432,6 +469,7 @@ def build_system_prompt(
 ) -> str:
     """Build ultra-lean, strictly permission-aware system prompt for DysFunction AI."""
     perms = cfg.permissions
+    eco = bool(cfg.cost_efficient_mode)
     ws = cfg.default_workspace or str(cwd)
     saved_dirs = ", ".join(cfg.default_folders) if cfg.default_folders else ""
     active_model = cfg.active_model() or "(unset)"
@@ -441,17 +479,15 @@ def build_system_prompt(
     search_parts: list[str] = []
     if perms.open:
         search_parts.append(
-            "Web: built-in search natively; `inspect_site` reads URLs."
+            "Web: built-in search natively; `inspect_site` for URLs."
             if native_search
-            else "Web: `search_tool`/`inspect_site`."
+            else "Web:`search_tool`/`inspect_site`."
         )
     allowed_names = _active_permitted_tool_names(cfg, active_model)
-    shown_set = set(active_tool_names) if active_tool_names is not None else (_ALWAYS_TOOLS | set(_BOOT_TOOLS))
+    allowed_set = set(allowed_names)
     # Only mark tools as "already named in prompt" if we actually mention them below!
     prompt_named: set[str] = {
         "check_permissions",
-        "read_docs",
-        "list_skills",
         "read_preferences",
         "read_memory",
         "update_memory",
@@ -459,25 +495,33 @@ def build_system_prompt(
         "end_conversation",
         "run_tool",
     }
-    tool_ref_notes: list[str] = ["`read_docs`: tutorial/changelog/readme/ai_guide/custom_providers."]
+    tool_ref_notes: list[str] = []
+    if not eco:
+        prompt_named.update({"read_docs", "list_skills"})
+        tool_ref_notes.append("`read_docs`:tutorial/changelog/readme/ai_guide/custom_providers.")
     if perms.open:
         prompt_named.add("inspect_site")
         if not native_search:
             prompt_named.add("search_tool")
         tool_ref_notes.extend(search_parts)
     if perms.write:
-        prompt_named.update({"move_or_copy", "restore_undo", "redo_last_undo"})
-        tool_ref_notes.append("`move_or_copy`: Downloads/globs.")
+        prompt_named.add("move_or_copy")
+        prompt_named.add("restore_undo")
+        if eco:
+            tool_ref_notes.append("`move_or_copy` `restore_undo`.")
+        else:
+            prompt_named.add("redo_last_undo")
+            tool_ref_notes.append("`move_or_copy` `restore_undo`/`redo_last_undo`.")
     if perms.admin:
-        prompt_named.update({"run_shell_command", "view_recycle_bin"})
-        tool_ref_notes.append("Admin: `run_shell_command` (bg `job_id`, hidden `sudo`), `view_recycle_bin`.")
+        prompt_named.add("run_shell_command")
+        if eco:
+            tool_ref_notes.append("Admin:`run_shell_command`.")
+        else:
+            prompt_named.add("view_recycle_bin")
+            tool_ref_notes.append("Admin:`run_shell_command`(bg `job_id`,hidden `sudo`),`view_recycle_bin`.")
 
-    # Keep extra_tools independent of active_tool_names so adding a schema mid-session never busts the cached prompt prefix!
-    extra_tools = [n for n in allowed_names if n not in prompt_named]
-    if cfg.cost_efficient_mode:
-        extra_line = ""
-    else:
-        extra_line = f"More via `run_tool`: {','.join(extra_tools)}\n" if extra_tools else ""
+    # Independent of active_tool_names so adding a schema mid-session never busts the cached prompt prefix!
+    extra_line = _format_tool_cheatsheet(allowed_set, prompt_named, eco=eco)
 
     off_labels = [
         lbl
@@ -489,7 +533,7 @@ def build_system_prompt(
         if off_labels
         else ""
     )
-    eco_line = "Eco: ON (concise, batch calls).\n" if cfg.cost_efficient_mode else ""
+    eco_line = "Eco: ON (very brief).\n" if eco else ""
 
     env_parts = [os_name, f"cwd={cwd}"]
     if ws != str(cwd):
@@ -499,27 +543,39 @@ def build_system_prompt(
     env_parts.extend(["dysfunc-data/", f"{pname}/{active_model}", f"{cfg.retention_days}d"])
     mem_block = ""
     if include_memory:
-        mem_context = format_memory_context(cwd, compact_headers=True)
+        mem_context = format_memory_context(cwd, compact_headers=True, strip_defaults=True, eco=eco)
         if mem_context:
             mem_block = f"{mem_context}\n"
     summary_block = f"Summary of earlier chat: {conversation_summary}\n" if conversation_summary else ""
-    undo_rule = "4. Apologize on mistakes; restore_undo/redo_last_undo.\n" if perms.write else "4. Apologize on mistakes.\n"
+    if perms.write:
+        undo_rule = "4. Apologize on mistakes; restore_undo.\n" if eco else "4. Apologize on mistakes; restore_undo/redo_last_undo.\n"
+    else:
+        undo_rule = "4. Apologize on mistakes.\n"
+    skills_line = "" if eco else f"Skills: {format_skills_for_prompt()}\n"
+    boot_rule = "" if eco else "0. FIRST CHAT TURN: call `read_preferences()` & `read_memory()` once; skip after.\n"
+    ref_line = f"{' '.join(tool_ref_notes)}\n" if tool_ref_notes else ""
+    intro_line = (
+        f"{__app_name__} AI v{__version__} (SimplStudios) — friendly Eco file organizer.\n"
+        if eco
+        else f"{__app_name__} AI v{__version__} (SimplStudios) — cooperative free open-source file organizer, alternative to Claude Code.\n"
+    )
+    ref_hdr = "Tools:\n" if eco else "Exact Tool-Calling Reference (project files):\n"
     # Static prefix first (identity, voice, skills, permissions, tool ref, rules) for maximum automatic provider prefix caching;
     # dynamic fields (env, eco notice, rolling summary, memory) sit at the bottom.
     return (
-        f"{__app_name__} AI v{__version__} (SimplStudios) — cooperative free open-source file organizer, alternative to Claude Code/Cowork.\n"
+        f"{intro_line}"
         f"Voice: warm, friendly, contractions, concise; match their excitement. PREFERENCES.md always controls how you talk (/prefs).\n"
-        f"Skills: {format_skills_for_prompt()}\n"
+        f"{skills_line}"
         f"Permissions (ANY time mid-chat; /permissions; check_permissions): {format_permissions_summary(perms)}.\n"
         f"{banned_line}"
-        f"Exact Tool-Calling Reference (project files & notes):\n"
+        f"{ref_hdr}"
         f"{extra_line}"
-        f"{' '.join(tool_ref_notes)}\n"
+        f"{ref_line}"
         f"Rules:\n"
-        f"0. FIRST CHAT TURN: call `read_preferences()` and `read_memory()` once; skip after.\n"
+        f"{boot_rule}"
         f"1. Inspect first, act cleanly, report prev→new sizes.\n"
-        f"2. MEMORY.md, PREFERENCES.md, skills, docs & tools = **project files**. Save facts (update_memory) & style (update_preferences).\n"
-        f"3. EXTREME care on system files (confirm risky edits); chill on user folders; no unprompted legal warnings.\n"
+        f"2. MEMORY.md, PREFERENCES.md, docs & tools = **project files**. Save facts (update_memory) & style (update_preferences).\n"
+        f"3. EXTREME care on system files (confirm risky edits); chill on Downloads/user folders; no unprompted legal warnings.\n"
         f"{undo_rule}"
         f"5. Efficiency: use folder_tree/scan_directory/discover_drives first (never list folders 1-by-1 or guess from memory); batch ops.\n"
         f"6. Bye/done: confirm casually, then end_conversation.\n"
@@ -738,6 +794,241 @@ def _slim_mtime(raw: Any) -> str:
     return s[:16].replace("T", " ") if len(s) >= 16 and "T" in s else s
 
 
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_GIT_HINT_RE = re.compile(r'^\s*\(use "git .*\)\s*$', re.IGNORECASE)
+_TEST_CMD_RE = re.compile(r"\b(pytest|unittest|npm\s+test|pnpm\s+test|yarn\s+test|cargo\s+test|go\s+test|jest|vitest)\b", re.IGNORECASE)
+_FAIL_LINE_RE = re.compile(r"(FAIL|ERROR|FAILED|Traceback|AssertionError|Expected|Received|panic:|--- FAIL|✗|×)", re.IGNORECASE)
+_PASS_NOISE_RE = re.compile(r"^(\.{2,}|[a-zA-Z0-9_.:/\\-]+ \.\.\. ok|ok\s+\S+\s+\d|PASS\s+\S+|test\s+\S+\s+\.\.\.\s+ok|✓\s+)", re.IGNORECASE)
+
+
+def _rtk_compress_output(command: str, text: str) -> str:
+    """RTK-style lossless shell output compressor: strips progress/hint/passing noise, keeps every error verbatim."""
+    if not text:
+        return text
+    cleaned = _ANSI_STRIP_RE.sub("", text)
+    raw_lines: list[str] = []
+    for line in cleaned.splitlines():
+        if "\r" in line:
+            segs = [s for s in line.split("\r") if s.strip()]
+            line = segs[-1] if segs else ""
+        raw_lines.append(line.rstrip())
+    cmd_l = (command or "").lower()
+    is_git_status = "git status" in cmd_l
+    is_test_cmd = bool(_TEST_CMD_RE.search(cmd_l))
+    has_failure = any(_FAIL_LINE_RE.search(ln) for ln in raw_lines)
+
+    filtered: list[str] = []
+    skipped_pass = 0
+    prev_blank = False
+    for ln in raw_lines:
+        if not ln.strip():
+            if prev_blank:
+                continue
+            prev_blank = True
+            filtered.append("")
+            continue
+        prev_blank = False
+        if is_git_status and (_GIT_HINT_RE.match(ln) or "no changes added to commit" in ln.lower()):
+            continue
+        if is_test_cmd and len(raw_lines) > 15 and _PASS_NOISE_RE.match(ln.strip()) and not _FAIL_LINE_RE.search(ln):
+            if has_failure:
+                skipped_pass += 1
+                continue
+            skipped_pass += 1
+            continue
+        filtered.append(ln)
+    if skipped_pass:
+        filtered.insert(0, f"[{skipped_pass} passing lines collapsed]")
+
+    # Collapse 3+ identical consecutive lines into one line with repeat count.
+    out_lines: list[str] = []
+    i = 0
+    n = len(filtered)
+    while i < n:
+        j = i + 1
+        while j < n and filtered[j] == filtered[i]:
+            j += 1
+        run_len = j - i
+        if run_len >= 3 and filtered[i]:
+            out_lines.append(f"{filtered[i]}  (x{run_len} repeated)")
+        else:
+            out_lines.extend(filtered[i:j])
+        i = j
+    return "\n".join(out_lines).strip()
+
+
+def _toon_esc(val: Any) -> str:
+    return str(val).replace("\t", " ").replace("\n", " ").replace("\r", " ")
+
+
+def _to_toon_wire(tool_name: str, result: dict[str, Any]) -> str | None:
+    """Serialize tabular/multiline tool results into compact TOON-TSV / raw text (all providers, zero JSON syntax bloat)."""
+    if not isinstance(result, dict) or not result.get("ok"):
+        return None
+    if result.get("unchanged") or result.get("full_output_saved"):
+        return None
+    if tool_name == "list_directory" and isinstance(result.get("cols"), list) and isinstance(result.get("rows"), list):
+        rows = result["rows"]
+        hdr = f"ok path={result.get('path','')} n={result.get('count', len(rows))}"
+        if result.get("truncated"):
+            hdr += " trunc=1"
+        if result.get("tip"):
+            hdr += f" tip={result['tip']}"
+        cols = ",".join(str(c) for c in result["cols"])
+        body = "\n".join("\t".join(_toon_esc(x) for x in r) for r in rows if isinstance(r, list))
+        return f"{hdr}\n[{len(rows)}]{{{cols}}}:\n{body}" if body else f"{hdr}\n[0]"
+    if tool_name == "find_files" and isinstance(result.get("cols"), list) and isinstance(result.get("rows"), list):
+        rows = result["rows"]
+        hdr = f"ok n={result.get('count', len(rows))}"
+        if result.get("root"):
+            hdr += f" root={result['root']}"
+        if result.get("truncated"):
+            hdr += " trunc=1"
+        cols = ",".join(str(c) for c in result["cols"])
+        body = "\n".join("\t".join(_toon_esc(x) for x in r) for r in rows if isinstance(r, list))
+        return f"{hdr}\n[{len(rows)}]{{{cols}}}:\n{body}" if body else f"{hdr}\n[0]"
+    if tool_name == "scan_directory" and isinstance(result.get("categories"), list):
+        cats = result["categories"]
+        parts = [f"ok path={result.get('path','')} files={result.get('total_files', result.get('file_count',''))} dirs={result.get('total_dirs', result.get('dir_count',''))} size={_slim_size(result.get('total_human',''))}"]
+        if cats:
+            body = "\n".join("\t".join(_toon_esc(x) for x in c) for c in cats if isinstance(c, list))
+            parts.append(f"cats[{len(cats)}]{{cat,n,size}}:\n{body}")
+        extra = {k: v for k, v in result.items() if k not in ("ok", "path", "total_files", "file_count", "total_dirs", "dir_count", "total_human", "categories")}
+        if extra:
+            parts.append(_compact_json(extra))
+        return "\n".join(parts)
+    if tool_name == "search_tool" and isinstance(result.get("results"), list):
+        items = result["results"]
+        hdr = f"ok q={result.get('query','')} n={len(items)}"
+        if result.get("truncated"):
+            hdr += " trunc=1"
+        lines = [hdr]
+        for idx, r in enumerate(items, 1):
+            if isinstance(r, dict):
+                lines.append(f"{idx}. {_toon_esc(r.get('title',''))} | {_toon_esc(r.get('url',''))}\n{_toon_esc(r.get('content',''))}")
+        return "\n".join(lines)
+    if tool_name == "read_file" and isinstance(result.get("content"), str) and not result.get("truncated"):
+        hdr = f"ok path={result.get('path','')}"
+        if result.get("start_line") is not None:
+            hdr += f" start={result['start_line']}"
+        if result.get("total_lines") is not None:
+            hdr += f" total={result['total_lines']}"
+        return f"{hdr}\n{result['content']}"
+    if tool_name == "folder_tree" and isinstance(result.get("tree"), str):
+        hdr = f"ok path={result.get('path','')}"
+        if result.get("truncated"):
+            hdr += " trunc=1"
+        return f"{hdr}\n{result['tree']}"
+    if tool_name == "discover_drives" and isinstance(result.get("locations"), list):
+        locs = result["locations"]
+        body = "\n".join(
+            f"{_toon_esc(l.get('label',''))}\t{_toon_esc(l.get('kind',''))}\t{_toon_esc(l.get('path',''))}\t{_toon_esc(l.get('detail',''))}"
+            for l in locs if isinstance(l, dict)
+        )
+        return f"ok n={len(locs)}\nlocs[{len(locs)}]{{label,kind,path,detail}}:\n{body}" if body else "ok n=0"
+    if tool_name == "find_duplicates" and isinstance(result.get("items"), list):
+        items = result["items"]
+        body = "\n".join(
+            f"{_slim_size(it.get('size_human',''))}\t{_toon_esc(it.get('path',''))}\t{_toon_esc(it.get('reason',''))}"
+            for it in items if isinstance(it, dict)
+        )
+        return f"ok n={result.get('count', len(items))} tot={_slim_size(result.get('total_human',''))}\n[{len(items)}]{{size,path,reason}}:\n{body}" if body else "ok n=0"
+    return None
+
+
+def _file_sig_for_read(path_str: str) -> tuple[str, int, int] | None:
+    if not path_str:
+        return None
+    try:
+        p = Path(path_str).expanduser().resolve()
+        st = p.stat()
+        return (str(p), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return None
+
+
+def _call_id_is_live_untrimmed(
+    call_id: str,
+    cohere_messages: list[dict[str, Any]],
+    gemini_contents: list[dict[str, Any]],
+    openai_messages: list[dict[str, Any]],
+) -> bool:
+    if not call_id:
+        return False
+    for mlist in (cohere_messages, openai_messages):
+        for m in mlist:
+            if m.get("role") == "tool" and str(m.get("tool_call_id", "")) == call_id:
+                c = str(m.get("content", ""))
+                if "[older output trimmed]" not in c and "...[trimmed]" not in c:
+                    return True
+    for c in gemini_contents:
+        for p in c.get("parts") or []:
+            fr = p.get("functionResponse") if isinstance(p, dict) else None
+            if isinstance(fr, dict):
+                res = fr.get("response", {}).get("result")
+                if isinstance(res, dict) and str(res.get("ref_id", "")) == call_id and not res.get("trimmed"):
+                    return True
+    return False
+
+
+def _maybe_pointer_stub(
+    tool_name: str,
+    ai_result: dict[str, Any],
+    compact_s: str,
+    cwd: Path,
+    *,
+    threshold: int = 8000,
+) -> tuple[dict[str, Any], str]:
+    """Save oversized Normal-mode tool outputs to disk and send a compact head/tail preview + pointer (all providers)."""
+    if len(compact_s) <= threshold or not isinstance(ai_result, dict) or not ai_result.get("ok"):
+        return ai_result, compact_s
+    if tool_name in ("read_preferences", "read_memory") or ai_result.get("full_output_saved") or ai_result.get("unchanged"):
+        return ai_result, compact_s
+    # Save raw readable text when possible so read_file reads it cleanly.
+    raw_blob = ai_result.get("content") if isinstance(ai_result.get("content"), str) else compact_s
+    if tool_name == "run_shell_command":
+        raw_blob = "\n".join(
+            part for part in (
+                str(ai_result.get("stdout") or ""),
+                (f"--- STDERR ---\n{ai_result['stderr']}" if ai_result.get("stderr") else ""),
+            ) if part
+        ) or compact_s
+    digest = hashlib.sha256(raw_blob.encode("utf-8", errors="replace")).hexdigest()[:10]
+    save_dir: Path | None = None
+    try:
+        cand = cwd / "dysfunc-data"
+        cand.mkdir(parents=True, exist_ok=True)
+        save_dir = cand
+    except OSError:
+        try:
+            cand = Path(tempfile.gettempdir()) / "dysfunc-tool-cache"
+            cand.mkdir(parents=True, exist_ok=True)
+            os.chmod(cand, 0o700)
+            save_dir = cand
+        except OSError:
+            return ai_result, compact_s
+    out_file = save_dir / f"tool_{tool_name}_{digest}.log"
+    try:
+        out_file.write_text(raw_blob, encoding="utf-8", errors="replace")
+    except OSError:
+        return ai_result, compact_s
+    if tool_name == "run_shell_command":
+        preview = raw_blob[:2000] + "\n...[middle saved to file]...\n" + raw_blob[-1000:] if len(raw_blob) > 3000 else raw_blob
+    else:
+        preview = raw_blob[:3000] + "\n...[rest saved to file]..." if len(raw_blob) > 3000 else raw_blob
+    stub: dict[str, Any] = {
+        "ok": True,
+        "tool": tool_name,
+        "total_chars": len(raw_blob),
+        "full_output_saved": str(out_file),
+        "preview": preview,
+        "note": "Full output saved on disk; use read_file(path, start_line, max_lines) for specific sections.",
+    }
+    if "returncode" in ai_result:
+        stub["returncode"] = ai_result["returncode"]
+    return stub, _compact_json(stub)
+
+
 def _compact_tool_result(
     tool_name: str,
     result: dict[str, Any],
@@ -750,8 +1041,8 @@ def _compact_tool_result(
     if tool_name == "list_directory" and isinstance(result.get("entries"), list):
         entries = result["entries"]
         truncated = bool(result.get("truncated"))
-        if cost_efficient and len(entries) > 60:
-            entries = entries[:60]
+        if cost_efficient and len(entries) > 40:
+            entries = entries[:40]
             truncated = True
         rows: list[list[Any]] = []
         for e in entries:
@@ -767,8 +1058,8 @@ def _compact_tool_result(
     if tool_name == "find_files" and isinstance(result.get("matches"), list):
         matches = result["matches"]
         truncated = bool(result.get("truncated"))
-        if cost_efficient and len(matches) > 40:
-            matches = matches[:40]
+        if cost_efficient and len(matches) > 25:
+            matches = matches[:25]
             truncated = True
         paths = [str(m.get("path", "")) for m in matches if isinstance(m, dict) and m.get("path")]
         prefix = ""
@@ -794,26 +1085,36 @@ def _compact_tool_result(
         return _strip_noise_keys(out)
     if tool_name == "folder_tree" and cost_efficient:
         out = dict(result)
-        if isinstance(out.get("tree"), str) and len(out["tree"]) > 2200:
-            out["tree"] = out["tree"][:2200] + "\n...[truncated; Cost-Efficient Mode]"
+        if isinstance(out.get("tree"), str) and len(out["tree"]) > 1500:
+            out["tree"] = out["tree"][:1500] + "\n...[truncated; Eco]"
             out["truncated"] = True
-        if isinstance(out.get("lines"), list) and len(out["lines"]) > 60:
-            out["lines"] = out["lines"][:60]
+        if isinstance(out.get("lines"), list) and len(out["lines"]) > 40:
+            out["lines"] = out["lines"][:40]
             out["truncated"] = True
         return _strip_noise_keys(out)
-    if tool_name == "read_file" and cost_efficient and isinstance(result.get("content"), str) and len(result["content"]) > 3500:
-        return _strip_noise_keys({**result, "content": result["content"][:3500] + "\n...[truncated; Cost-Efficient Mode]", "truncated": True})
-    if tool_name == "run_shell_command" and cost_efficient:
+    if tool_name == "read_file" and cost_efficient and isinstance(result.get("content"), str) and len(result["content"]) > 2000:
+        return _strip_noise_keys({**result, "content": result["content"][:2000] + "\n...[truncated; Eco]", "truncated": True})
+    if tool_name == "run_shell_command":
         out = dict(result)
-        if isinstance(out.get("stdout"), str) and len(out["stdout"]) > 2000:
-            out["stdout"] = out["stdout"][-2000:]
-            out["truncated"] = True
-        if isinstance(out.get("stderr"), str) and len(out["stderr"]) > 800:
-            out["stderr"] = out["stderr"][-800:]
-            out["truncated"] = True
+        cmd_s = str(out.get("command", ""))
+        if isinstance(out.get("stdout"), str):
+            out["stdout"] = _rtk_compress_output(cmd_s, out["stdout"])
+            if cost_efficient and len(out["stdout"]) > 1200:
+                out["stdout"] = out["stdout"][-1200:]
+                out["truncated"] = True
+        if isinstance(out.get("stderr"), str):
+            out["stderr"] = _rtk_compress_output(cmd_s, out["stderr"])
+            if cost_efficient and len(out["stderr"]) > 500:
+                out["stderr"] = out["stderr"][-500:]
+                out["truncated"] = True
         return _strip_noise_keys(out)
-    if tool_name == "search_text" and cost_efficient and isinstance(result.get("matches"), list) and len(result["matches"]) > 30:
-        return _strip_noise_keys({**result, "matches": result["matches"][:30], "truncated": True})
+    if tool_name == "search_text" and cost_efficient:
+        out = dict(result)
+        for key in ("hits", "matches"):
+            if isinstance(out.get(key), list) and len(out[key]) > 15:
+                out[key] = out[key][:15]
+                out["truncated"] = True
+        return _strip_noise_keys(out)
     if tool_name == "scan_directory":
         out = {k: v for k, v in result.items() if k not in ("total_bytes", "profile_label")}
         if isinstance(result.get("categories"), list):
@@ -825,15 +1126,17 @@ def _compact_tool_result(
     if tool_name == "search_tool" and isinstance(result.get("results"), list):
         raw_res = result["results"]
         truncated = bool(result.get("truncated"))
-        if cost_efficient and len(raw_res) > 4:
-            raw_res = raw_res[:4]
+        if cost_efficient and len(raw_res) > 3:
+            raw_res = raw_res[:3]
             truncated = True
         slim_res = []
         for r in raw_res:
             if isinstance(r, dict):
                 item = {k: v for k, v in r.items() if k not in ("domain", "score")}
-                if cost_efficient and isinstance(item.get("content"), str) and len(item["content"]) > 400:
-                    item["content"] = item["content"][:400] + "…"
+                if cost_efficient:
+                    for txt_k in ("content", "snippet"):
+                        if isinstance(item.get(txt_k), str) and len(item[txt_k]) > 250:
+                            item[txt_k] = item[txt_k][:250] + "…"
                 slim_res.append(_strip_noise_keys(item))
             else:
                 slim_res.append(r)
@@ -841,10 +1144,13 @@ def _compact_tool_result(
         if truncated:
             out["truncated"] = True
         return _strip_noise_keys(out)
-    if tool_name == "inspect_site" and cost_efficient and isinstance(result.get("content"), str) and len(result["content"]) > 2000:
-        return _strip_noise_keys({**result, "content": result["content"][:2000] + "\n...[truncated; Cost-Efficient Mode]", "truncated": True})
+    if tool_name == "inspect_site" and cost_efficient and isinstance(result.get("content"), str) and len(result["content"]) > 1200:
+        return _strip_noise_keys({**result, "content": result["content"][:1200] + "\n...[truncated; Eco]", "truncated": True})
     if tool_name in ("read_preferences", "read_memory") and isinstance(result.get("content"), str):
-        compact_txt = "\n".join(ln.rstrip() for ln in result["content"].splitlines() if ln.strip())
+        custom_txt = strip_default_boilerplate(result["content"])
+        compact_txt = "\n".join(ln.rstrip() for ln in custom_txt.splitlines() if ln.strip()) or "(defaults)"
+        if cost_efficient and len(compact_txt) > 140:
+            compact_txt = compact_txt[:139].rstrip() + "…"
         slim_doc = {k: v for k, v in result.items() if k != "path"}
         slim_doc["content"] = compact_txt
         return _strip_noise_keys(slim_doc)
@@ -862,13 +1168,14 @@ def _compact_history(
     keep_recent: int = 6,
     max_old_chars: int = 260,
 ) -> None:
-    """Silently trim oversized/redundant tool payloads from older turns to cut token costs."""
+    """Silently trim/mask oversized & stale tool payloads from older turns across all providers."""
     def _shrink_str(s: str) -> str:
         if len(s) <= max_old_chars:
             return s
         return s[:max_old_chars] + "...[older output trimmed]"
 
     seen_snapshot_tools = {"read_preferences", "read_memory", "list_skills", "check_permissions"}
+    heavy_stale_tools = {"search_tool", "inspect_site", "folder_tree", "scan_directory", "list_directory", "find_files", "read_file", "run_shell_command", "disk_stats", "music_audit"}
     for msg_list in (cohere_messages, openai_messages):
         if len(msg_list) <= keep_recent + 1:
             continue
@@ -880,12 +1187,22 @@ def _compact_history(
                 for tc in m["tool_calls"]:
                     if isinstance(tc, dict):
                         fn = tc.get("function") or {}
-                        if tc.get("id") and fn.get("name"):
-                            tc_names[str(tc["id"])] = str(fn["name"])
+                        eff = str(fn.get("name") or "")
+                        if eff == "run_tool" and isinstance(fn.get("arguments"), str):
+                            try:
+                                p = json.loads(fn["arguments"])
+                                if isinstance(p, dict) and p.get("name"):
+                                    eff = str(p["name"])
+                            except json.JSONDecodeError:
+                                pass
+                        if tc.get("id") and eff:
+                            tc_names[str(tc["id"])] = eff
             if m.get("role") == "tool" and isinstance(m.get("content"), str):
                 tname = tc_names.get(str(m.get("tool_call_id", "")), "")
                 if tname in seen_snapshot_tools and len(m["content"]) > 80:
-                    m["content"] = '{"ok":true,"note":"[older output trimmed]"}'
+                    m["content"] = '{"ok":1,"note":"[older output trimmed]"}'
+                elif tname in heavy_stale_tools and len(m["content"]) > max_old_chars:
+                    m["content"] = f"{m['content'][:max(60, max_old_chars // 2)]}...[older output trimmed]"
                 else:
                     m["content"] = _shrink_str(m["content"])
 
@@ -902,10 +1219,15 @@ def _compact_history(
                     if res is not None:
                         tname = str(fr.get("name", ""))
                         raw = _compact_json(res)
-                        if tname in seen_snapshot_tools and len(raw) > 180:
+                        if tname in seen_snapshot_tools and len(raw) > 120:
                             fr["response"]["result"] = {"ok": True, "summary": "[older output trimmed]", "trimmed": True}
+                        elif tname in heavy_stale_tools and len(raw) > max_old_chars:
+                            fr["response"]["result"] = {"summary": _shrink_str(raw), "trimmed": True}
                         elif len(raw) > max_old_chars:
                             fr["response"]["result"] = {"summary": _shrink_str(raw), "trimmed": True}
+                    elif isinstance(fr["response"].get("t"), str) and len(fr["response"]["t"]) > max_old_chars:
+                        t_raw = fr["response"]["t"]
+                        fr["response"]["t"] = t_raw[:max(60, max_old_chars // 2)] + "...[older output trimmed]"
 
 
 def _split_speed_chunks(text: str, max_chars: int = 52) -> list[str]:
@@ -2355,21 +2677,24 @@ def run_ai_turn(
                 cohere_messages,
                 gemini_contents,
                 oai_msgs,
-                keep_recent=4 if eco else 6,
-                max_old_chars=160 if eco else 260,
+                keep_recent=3 if eco else 6,
+                max_old_chars=120 if eco else 260,
             )
             new_sum, did_sum = summarize_old_turns(
                 cohere_messages,
                 gemini_contents,
                 oai_msgs,
-                max_msgs=8 if eco else 14,
-                max_chars=6000 if eco else 10000,
-                keep_recent=4 if eco else 6,
+                max_msgs=6 if eco else 14,
+                max_chars=3500 if eco else 10000,
+                keep_recent=3 if eco else 6,
                 existing_summary=sum_box.get("summary", ""),
+                max_summary_chars=420 if eco else 800,
             )
             if did_sum:
                 sum_box["summary"] = new_sum
-            if _round > 0 or did_sum:
+                # Only rebuild prefix if summarization actually folded older turns; otherwise keep
+                # system_prompt + tool schemas byte-identical across rounds for maximum KV prefix caching
+                # on Groq, OpenRouter, Gemini, Cloudflare Workers AI, Cohere, and Custom providers!
                 system_prompt, turn_exclude = _build_turn_state(False)
                 if dialect == "cohere":
                     cohere_messages[0] = {"role": "system", "content": system_prompt}
@@ -2525,26 +2850,68 @@ def run_ai_turn(
                         **ai_result,
                         "tip": "Save tokens: use folder_tree or scan_directory once instead of calling list_directory folder-by-folder.",
                     }
-                compact_s = _compact_json(ai_result)
-                round_output_chars += len(compact_s)
+
+                # Repeated read_file deduplication across ALL providers (checks live untrimmed history + mtime/size).
+                session_key = id(cohere_messages if dialect == "cohere" else (gemini_contents if dialect == "gemini" else oai_msgs))
+                if eff_name == "read_file" and isinstance(result, dict) and result.get("ok"):
+                    eff_args = tc.arguments.get("args") if tc.name == "run_tool" and isinstance(tc.arguments.get("args"), dict) else tc.arguments
+                    sig = _file_sig_for_read(str(result.get("path") or eff_args.get("path") or ""))
+                    if sig is not None:
+                        rkey = (sig[0], eff_args.get("start_line"), eff_args.get("max_lines"))
+                        rcache = _SESSION_READ_CACHE.setdefault(session_key, {})
+                        if len(_SESSION_READ_CACHE) > 64:
+                            _SESSION_READ_CACHE.clear()
+                            rcache = _SESSION_READ_CACHE.setdefault(session_key, {})
+                        prev = rcache.get(rkey)
+                        if prev and prev[0] == sig[1] and prev[1] == sig[2] and _call_id_is_live_untrimmed(prev[2], cohere_messages, gemini_contents, oai_msgs):
+                            ai_result = {
+                                "ok": True,
+                                "unchanged": True,
+                                "path": result.get("path", sig[0]),
+                                "note": "Unchanged since earlier read in this chat — reuse it.",
+                            }
+                        else:
+                            rcache[rkey] = (sig[1], sig[2], tc.call_id)
+
+                # TOON-TSV / raw text wire format (eliminates per-row JSON syntax & double-escaped newlines on ALL providers).
+                toon_s = _to_toon_wire(eff_name, ai_result)
+                wire_s = toon_s if toon_s is not None else _compact_json(ai_result)
+                ai_result, stub_s = _maybe_pointer_stub(
+                    eff_name,
+                    ai_result,
+                    wire_s,
+                    cwd,
+                    threshold=3500 if eco else 8000,
+                )
+                if ai_result.get("full_output_saved"):
+                    toon_s = None
+                    wire_s = stub_s
+
+                round_output_chars += len(wire_s)
                 if dialect == "cohere":
                     cohere_messages.append({
                         "role": "tool",
                         "tool_call_id": tc.call_id,
-                        "content": compact_s,
+                        "content": wire_s,
                     })
                 elif dialect == "gemini":
+                    if toon_s is not None:
+                        ge_res: dict[str, Any] = {"t": toon_s}
+                    else:
+                        ge_res = dict(ai_result) if isinstance(ai_result, dict) else {"result": ai_result}
+                    if eff_name == "read_file" and isinstance(ai_result, dict) and ai_result.get("ok") and not ai_result.get("unchanged"):
+                        ge_res["ref_id"] = tc.call_id
                     gemini_fn_responses.append({
                         "functionResponse": {
                             "name": tc.name,
-                            "response": {"result": ai_result},
+                            "response": {"result": ge_res},
                         }
                     })
                 else:
                     oai_msgs.append({
                         "role": "tool",
                         "tool_call_id": tc.call_id,
-                        "content": compact_s,
+                        "content": wire_s,
                     })
 
             if dialect == "gemini" and gemini_fn_responses:
@@ -2554,7 +2921,7 @@ def run_ai_turn(
                 break
 
             # Cost-Efficient Mode: cute ~20s coffee break between large tool-call rounds
-            if eco and (len(resp.tool_calls) >= 2 or round_output_chars >= 1500 or _round >= 2):
+            if eco and (len(resp.tool_calls) >= 2 or round_output_chars >= 1200 or _round >= 2):
                 with streamer.pause_for_output():
                     _coffee_break(20, style, sleep_fn=sleep_fn)
     finally:
@@ -2598,6 +2965,7 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
         nonlocal session_id, session_created_at
         for lst in (cohere_messages, gemini_contents, openai_messages):
             _SESSION_DOC_FPS.pop(id(lst), None)
+            _SESSION_READ_CACHE.pop(id(lst), None)
         cohere_messages.clear()
         gemini_contents.clear()
         openai_messages.clear()

@@ -451,6 +451,7 @@ def summarize_old_turns(
     max_chars: int = 10000,
     keep_recent: int = 6,
     existing_summary: str = "",
+    max_summary_chars: int = 900,
 ) -> tuple[str, bool]:
     """
     Zero-token rolling summarizer: compresses oldest clean turn boundaries into a single
@@ -482,7 +483,12 @@ def summarize_old_turns(
         if cut <= 1:
             continue
         dropped = msg_list[1:cut]
-        updated = _extract_summary_points(dropped, [], existing_summary=updated)
+        updated = _extract_summary_points(
+            dropped,
+            [],
+            existing_summary=updated,
+            max_summary_chars=max_summary_chars,
+        )
         del msg_list[1:cut]
         did = True
 
@@ -503,7 +509,12 @@ def summarize_old_turns(
                         break
             if cut > 0:
                 dropped_g = gemini_contents[:cut]
-                updated = _extract_summary_points([], dropped_g, existing_summary=updated)
+                updated = _extract_summary_points(
+                    [],
+                    dropped_g,
+                    existing_summary=updated,
+                    max_summary_chars=max_summary_chars,
+                )
                 del gemini_contents[:cut]
                 did = True
 
