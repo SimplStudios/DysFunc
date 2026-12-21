@@ -277,6 +277,7 @@ def render_help(style: Style, topic: str | None = None) -> str:
         f"    {style.cyan('dysfunc find')}           Fast metadata search (glob, ext, size, age, type)",
         f"    {style.cyan('dysfunc info <path>')}    Inode, permissions, magic header, SHA-256 & ID3 tags",
         f"    {style.cyan('dysfunc jobs')}           View recent undo/redo receipts & retention timers",
+        f"    {style.cyan('dysfunc history')}        List, inspect JSON, or delete saved AI chats",
         f"    {style.cyan('dysfunc undo [path]')}    Undo the last run (.dysfunc-undo.json → writes redo)",
         f"    {style.cyan('dysfunc redo [path]')}    Re-apply undone run (.dysfunc-redo.json)",
         f"    {style.cyan('dysfunc help <cmd>')}     Detailed examples for any command",
@@ -1209,11 +1210,63 @@ def cmd_go(argv: list[str], style: Style) -> int:
     return 0 if ok else 1
 
 
+def cmd_history(argv: list[str], style: Style) -> int:
+    from .history import delete_conversation, get_history_dir, list_conversations, load_conversation
+
+    sub = argv[0].lower() if argv else "list"
+    target = argv[1] if len(argv) > 1 else ""
+    if sub in ("json", "view", "show"):
+        if not target:
+            items = list_conversations(limit=1)
+            if not items:
+                print(f"\n  {style.dim('No saved conversations yet.')}\n")
+                return 0
+            target = items[0]["id"]
+        rec, path = load_conversation(target)
+        if rec is None or path is None:
+            print(f"\n  {style.red('!')} Conversation not found: {target}\n")
+            return 1
+        print(path.read_text(encoding="utf-8"))
+        return 0
+    if sub in ("delete", "del", "rm"):
+        if not target:
+            print(f"\n  {style.yellow('!')} Usage: dysfunc history delete <id-or-number>\n")
+            return 1
+        ok, msg = delete_conversation(target)
+        icon = style.bright_green("✓") if ok else style.red("!")
+        print(f"\n  {icon} {msg}\n")
+        return 0 if ok else 1
+    if sub in ("dir", "path"):
+        print(str(get_history_dir()))
+        return 0
+
+    items = list_conversations(limit=25)
+    print(f"\n  {style.bold('Saved AI Conversations')} {style.dim(f'({get_history_dir()})')}")
+    if not items:
+        print(f"  {style.dim('No saved conversations yet — chat with `dysfunc ai` to save JSON history.')}\n")
+        return 0
+    for idx, it in enumerate(items, 1):
+        ts = (it.get("updated_at") or "").replace("T", " ")[:16]
+        turns = it.get("turn_count", 0)
+        prov = it.get("provider") or "?"
+        mdl = it.get("model") or "?"
+        sid = it["id"]
+        print(
+            f"  {style.cyan(f'{idx:>2}.')} {it['title']}  "
+            f"{style.dim(f'[{ts} · {turns}t · {prov}/{mdl} · {sid}]')}"
+        )
+    print(f"\n  {style.dim('Resume in chat: /history · View JSON: dysfunc history json <#|id> · Delete: dysfunc history delete <#|id>')}\n")
+    return 0
+
+
 SUBCOMMANDS = {
     "help": cmd_help,
     "go": cmd_go,
     "ai": cmd_ai,
     "agent": cmd_ai,
+    "history": cmd_history,
+    "hist": cmd_history,
+    "chats": cmd_history,
     "settings": cmd_settings,
     "config": cmd_settings,
     "update": cmd_update,

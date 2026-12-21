@@ -871,7 +871,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("3.7.9", buf_v.getvalue())
+            self.assertIn("3.9.9", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1972,7 +1972,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.web_search import inspect_site, provider_has_native_search, tavily_search
 
         # 1. Version, brand, CLI command name, CHANGELOG.md & install.ps1
-        self.assertEqual(__version__, "3.7.9")
+        self.assertEqual(__version__, "3.9.9")
         self.assertEqual(__app_name__, "DysFunction")
         self.assertEqual(__cli_name__, "dysfunc")
         self.assertEqual(__author__, "SimplStudios")
@@ -2190,7 +2190,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.utils import sanitize_filename
 
         # 1. Version bump, removed sweep/ytdlp/dl commands, docs & trust notice
-        self.assertEqual(__version__, "3.7.9")
+        self.assertEqual(__version__, "3.9.9")
         self.assertIn("go", SUBCOMMANDS)
         self.assertNotIn("sweep", SUBCOMMANDS)
         self.assertNotIn("ytdlp", SUBCOMMANDS)
@@ -2312,7 +2312,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
         from dysfunc_cli.memory import format_memory_context
 
-        self.assertEqual(__version__, "3.7.9")
+        self.assertEqual(__version__, "3.9.9")
         cfg = DysFuncConfig(
             default_workspace=str(self.tmp),
             permissions=AIPermissions(open=True, read=True, write=True, admin=False),
@@ -2328,11 +2328,11 @@ class DysFuncTests(unittest.TestCase):
         # 2. AI can read changelog & tutorial
         r_cl, _ = execute_tool("read_docs", {"doc": "changelog", "max_lines": 40}, cfg)
         self.assertTrue(r_cl["ok"], r_cl)
-        self.assertIn("v3.7.9", r_cl["content"])
+        self.assertIn("v3.9.9", r_cl["content"])
 
         r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "max_lines": 20}, cfg)
         self.assertTrue(r_tut["ok"], r_tut)
-        self.assertIn("3.7.9", r_tut["content"])
+        self.assertIn("3.9.9", r_tut["content"])
 
         # 3. AI reading README gets disclaimer/trust footer stripped
         r_rm, _ = execute_tool("read_docs", {"doc": "readme", "max_lines": 200}, cfg)
@@ -2446,7 +2446,7 @@ class DysFuncTests(unittest.TestCase):
         )
 
         # 1. Version & registry check
-        self.assertEqual(__version__, "3.7.9")
+        self.assertEqual(__version__, "3.9.9")
         self.assertIn("cloudflare", BUILTIN_PROVIDERS)
         self.assertIn("cloudflare", DEFAULT_PROVIDER_ORDER)
         self.assertEqual(BUILTIN_PROVIDERS["cloudflare"]["env_key"], "CLOUDFLARE_API_TOKEN")
@@ -2893,6 +2893,415 @@ class DysFuncTests(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+
+    def test_v389_token_efficiency_and_on_demand_tools(self) -> None:
+        import json
+
+        from dysfunc_cli import __version__
+        from dysfunc_cli.ai_agent import (
+            _ALL_TOOL_NAMES,
+            _collect_history_tool_names,
+            _compact_history,
+            _compact_tool_result,
+            _excluded_tools_for_cfg,
+            _has_live_boot_docs,
+            build_system_prompt,
+        )
+        from dysfunc_cli.ai_providers import build_cohere_tools, build_gemini_tools, build_openai_tools
+        from dysfunc_cli.ai_tools import execute_tool, format_tool_call_preview
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+
+        self.assertEqual(__version__, "3.9.9")
+
+        # 1. Ultra-lean per-call overhead vs old 30,000-char baseline
+        cfg_def = DysFuncConfig(
+            provider="cloudflare",
+            default_workspace=str(self.tmp),
+            permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+        )
+        excl_boot = _excluded_tools_for_cfg(cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="hey", is_boot_turn=True)
+        active_boot = set(_ALL_TOOL_NAMES) - excl_boot
+        sp_boot = build_system_prompt(cfg_def, self.tmp, include_memory=False, active_tool_names=active_boot)
+        tools_boot_oa = build_openai_tools(excl_boot)
+        tools_boot_co = build_cohere_tools(excl_boot)
+        tools_boot_ge = build_gemini_tools(excl_boot)
+        tot_boot = len(sp_boot) + len(json.dumps(tools_boot_oa, separators=(",", ":")))
+        self.assertLess(tot_boot, 3500, f"Expected ultra-lean boot turn vs 30k baseline, got {tot_boot}")
+        self.assertEqual(len(tools_boot_oa), len(tools_boot_co))
+        self.assertEqual(len(tools_boot_oa), len(tools_boot_ge[0]["functionDeclarations"]))
+
+        # Follow-up casual chat drops boot schemas once read -> only run_tool remains active
+        excl_t2 = _excluded_tools_for_cfg(
+            cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="hey", history_tools={"read_preferences", "read_memory"}, is_boot_turn=False
+        )
+        active_t2 = set(_ALL_TOOL_NAMES) - excl_t2
+        sp_t2 = build_system_prompt(cfg_def, self.tmp, include_memory=False, active_tool_names=active_t2)
+        tools_t2 = build_openai_tools(excl_t2)
+        tot_t2 = len(sp_t2) + len(json.dumps(tools_t2, separators=(",", ":")))
+        self.assertLess(tot_t2, 2600, f"Expected ultra-lean follow-up chat vs 30k baseline, got {tot_t2}")
+        self.assertEqual([t["function"]["name"] for t in tools_t2], ["run_tool"])
+
+        # Empty required arrays stripped
+        for t in tools_boot_oa:
+            params = t["function"]["parameters"]
+            if "required" in params:
+                self.assertTrue(len(params["required"]) > 0)
+
+        # 2. Topic/path promotion is accurate with zero spurious false positives
+        excl_zip = _excluded_tools_for_cfg(cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="zip this folder")
+        self.assertNotIn("archive_files", excl_zip)
+        self.assertNotIn("extract_archive", excl_zip)
+        excl_fix = _excluded_tools_for_cfg(cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="fix the bug in app.py")
+        self.assertNotIn("edit_file", excl_fix)
+        self.assertNotIn("read_file", excl_fix)
+        excl_upd = _excluded_tools_for_cfg(cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="update config.json")
+        self.assertNotIn("edit_file", excl_upd)
+        self.assertIn("edit_metadata", excl_upd)  # 'date' must not match 'update'
+        excl_dl = _excluded_tools_for_cfg(cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="list my files in ~/Downloads")
+        self.assertNotIn("list_directory", excl_dl)
+        self.assertIn("move_or_copy", excl_dl)  # path '~/Downloads' must not trigger 'download'
+
+        cfg_adm = DysFuncConfig(
+            provider="cloudflare",
+            default_workspace=str(self.tmp),
+            permissions=AIPermissions(open=True, read=True, write=True, admin=True),
+        )
+        excl_apt = _excluded_tools_for_cfg(cfg_adm, "@cf/meta/llama-3.1-8b-instruct", user_text="run apt update")
+        self.assertNotIn("run_shell_command", excl_apt)
+        self.assertIn("edit_file", excl_apt)
+        self.assertIn("edit_metadata", excl_apt)
+
+        # Assistant-mentioned tool auto-promotes for follow-up 'yes' & history tools stay active
+        excl_follow = _excluded_tools_for_cfg(
+            cfg_def,
+            "@cf/meta/llama-3.1-8b-instruct",
+            user_text="yes",
+            last_assistant_text="Want me to run organize_files on that folder?",
+        )
+        self.assertNotIn("organize_files", excl_follow)
+
+        hist_oai = [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "run_tool", "arguments": '{"name":"music_audit","args":{}}'}}
+                ],
+            }
+        ]
+        used = _collect_history_tool_names([], [], hist_oai)
+        self.assertIn("music_audit", used)
+        excl_hist = _excluded_tools_for_cfg(cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="do it again", history_tools=used)
+        self.assertNotIn("music_audit", excl_hist)
+
+        # 3. run_tool delegates identically, enforces permissions, blocks recursion, unwraps preview & returns schema_hint on error
+        (self.tmp / "a.txt").write_text("hello", encoding="utf-8")
+        r_ok, _ = execute_tool("run_tool", {"name": "file_info", "args": {"path": str(self.tmp / "a.txt")}}, cfg_def)
+        self.assertTrue(r_ok["ok"], r_ok)
+        self.assertNotIn("schema_hint", r_ok)
+        r_bad, _ = execute_tool("run_tool", {"name": "file_info", "args": {}}, cfg_def)
+        self.assertFalse(r_bad["ok"])
+        self.assertEqual(r_bad["schema_hint"]["required"], ["path"])
+        r_unk, _ = execute_tool("run_tool", {"name": "nope_tool", "args": {}}, cfg_def)
+        self.assertFalse(r_unk["ok"])
+        self.assertIn("list_directory", r_unk["available"])
+        r_denied, _ = execute_tool("run_tool", {"name": "run_shell_command", "args": {"command": "echo hi"}}, cfg_def)
+        self.assertFalse(r_denied["ok"])
+        r_rec, _ = execute_tool("run_tool", {"name": "run_tool", "args": {"name": "list_skills"}}, cfg_def)
+        self.assertFalse(r_rec["ok"])
+        self.assertTrue(format_tool_call_preview("run_tool", {"name": "archive_files", "args": {"output_path": "x.zip"}}).startswith("archive_files("))
+
+        # 4. Columnar packing for list_directory & find_files + noise-key stripping on search_tool
+        ls_comp = _compact_tool_result("list_directory", {
+            "ok": True,
+            "path": "/tmp/ws",
+            "count": 1,
+            "entries": [{"name": "song.mp3", "type": "file", "size": 1234, "size_human": "1.2 KB", "mtime": "2026-12-20 12:00"}],
+        })
+        self.assertEqual(ls_comp["cols"], ["name", "type", "size", "mtime"])
+        self.assertEqual(ls_comp["rows"], [["song.mp3", "f", "1.2 KB", "2026-12-20 12:00"]])
+
+        ff_comp = _compact_tool_result("find_files", {
+            "ok": True,
+            "count": 2,
+            "matches": [
+                {"path": "/m/a/1.mp3", "size_human": "2 MB", "mtime": "2026-12-01"},
+                {"path": "/m/a/2.mp3", "size_human": "3 MB", "mtime": "2026-12-02"},
+            ],
+        })
+        self.assertEqual(ff_comp["root"], "/m/a")
+        self.assertEqual(ff_comp["rows"][0][0], "1.mp3")
+
+        sr_comp = _compact_tool_result("search_tool", {
+            "ok": True,
+            "answer": "hi",
+            "results": [{"title": "T", "domain": "example.com", "url": "https://example.com", "snippet": "S", "score": 0.99}],
+        })
+        self.assertNotIn("domain", sr_comp["results"][0])
+        self.assertNotIn("score", sr_comp["results"][0])
+        self.assertEqual(sr_comp["results"][0]["url"], "https://example.com")
+
+        # 5. Live boot-doc detection: true while untrimmed, flips false once _compact_history trims so memory is never lost
+        big_prefs = '{"ok":true,"content":"' + ("x" * 500) + '"}'
+        live_hist = [
+            {"role": "system", "content": "sys"},
+            {"role": "assistant", "tool_calls": [
+                {"id": "p1", "type": "function", "function": {"name": "read_preferences", "arguments": "{}"}},
+                {"id": "m1", "type": "function", "function": {"name": "read_memory", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "p1", "content": big_prefs},
+            {"role": "tool", "tool_call_id": "m1", "content": big_prefs},
+        ]
+        self.assertTrue(_has_live_boot_docs([], [], live_hist))
+        live_hist.extend([
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "u3"},
+            {"role": "assistant", "content": "a3"},
+        ])
+        _compact_history([], [], live_hist)
+        self.assertIn("[older output trimmed]", live_hist[2]["content"])
+        self.assertFalse(_has_live_boot_docs([], [], live_hist))
+
+        # 6. Casual-chat fast path: pure greetings send tiny ~170-char prompt with no tools key once read,
+        #    while 'what can you do' restores the full tool reference automatically.
+        import copy
+        import io
+        from contextlib import redirect_stdout
+        from dysfunc_cli.ai_agent import run_ai_turn
+        from dysfunc_cli.ascii_art import Style
+
+        cfg_c = DysFuncConfig(
+            provider="cloudflare",
+            cloudflare_account_id="a" * 32,
+            api_keys={"cloudflare": ["cfut_test"]},
+            default_workspace=str(self.tmp),
+            permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+        )
+        cfg_c.set_model_for("cloudflare", "@cf/meta/llama-3.1-8b-instruct")
+        seen_p: list[dict] = []
+
+        def fake_post_c(url, headers, payload, timeout):
+            seen_p.append(copy.deepcopy(payload))
+            if len(seen_p) == 1:
+                return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                    {"id": "p1", "type": "function", "function": {"name": "read_preferences", "arguments": "{}"}},
+                    {"id": "m1", "type": "function", "function": {"name": "read_memory", "arguments": "{}"}},
+                ]}}]}
+            return {"choices": [{"message": {"role": "assistant", "content": "Hey!"}}]}
+
+        oai_c: list[dict] = []
+        with redirect_stdout(io.StringIO()):
+            run_ai_turn(cfg_c, self.tmp, "hey", [], [], Style(enabled=False), http_post=fake_post_c, openai_messages=oai_c)
+            run_ai_turn(cfg_c, self.tmp, "hey", [], [], Style(enabled=False), http_post=fake_post_c, openai_messages=oai_c)
+            run_ai_turn(cfg_c, self.tmp, "what can you do", [], [], Style(enabled=False), http_post=fake_post_c, openai_messages=oai_c)
+
+        boot_tot = len(seen_p[0]["messages"][0]["content"]) + len(json.dumps(seen_p[0].get("tools", []), separators=(",", ":")))
+        self.assertLess(boot_tot, 900, f"Expected tiny casual boot turn, got {boot_tot}")
+        self.assertIn("FIRST TURN REQUIREMENT", seen_p[0]["messages"][0]["content"])
+        self.assertNotIn("tools", seen_p[2])
+        self.assertLess(len(seen_p[2]["messages"][0]["content"]), 300)
+        self.assertIn("tools", seen_p[3])
+        self.assertIn("Exact Tool-Calling Reference", seen_p[3]["messages"][0]["content"])
+
+    def test_v389_efficiency_coach_eco_mode_slash_guard_history_and_bans(self) -> None:
+        import copy
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from dysfunc_cli.ai_agent import (
+            _compact_tool_result,
+            _is_real_path_prefix,
+            _parse_key_action,
+            _suggest_slash_command,
+            build_system_prompt,
+            run_ai_session,
+            run_ai_turn,
+        )
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.commands import cmd_history
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig, load_config, save_config
+        from dysfunc_cli.history import (
+            delete_conversation,
+            list_conversations,
+            load_conversation,
+            save_conversation,
+            summarize_old_turns,
+        )
+
+        old_cfg_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(self.tmp / "cfg_v389_new")
+        try:
+            # 1. Strict permission bans in prompt & run_tool available list
+            cfg_no_write = DysFuncConfig(
+                provider="cohere",
+                api_keys={"cohere": ["k1"]},
+                models={"cohere": "command-a"},
+                permissions=AIPermissions(open=True, read=True, write=False, admin=False),
+            )
+            sp_nw = build_system_prompt(cfg_no_write, self.tmp, include_memory=False)
+            self.assertIn("warm, friendly", sp_nw)
+            self.assertIn("PREFERENCES.md always controls how you talk", sp_nw)
+            self.assertIn("BANNED (OFF — do NOT call): Write, Admin.", sp_nw)
+            for banned_tool in ("move_or_copy", "restore_undo", "redo_last_undo", "run_shell_command", "view_recycle_bin"):
+                self.assertNotIn(banned_tool, sp_nw)
+            res_unk, _ = execute_tool("run_tool", {"name": "nonexistent_tool"}, cfg_no_write)
+            self.assertFalse(res_unk["ok"])
+            self.assertNotIn("move_or_copy", res_unk["available"])
+            self.assertNotIn("run_shell_command", res_unk["available"])
+            res_ban, _ = execute_tool("run_shell_command", {"command": "ls"}, cfg_no_write)
+            self.assertFalse(res_ban["ok"])
+            self.assertIn("BANNED:", res_ban["error"])
+
+            # 2. Small-model efficiency coaching in prompt + anti-loop tip on 3rd list_directory
+            self.assertIn("folder_tree", sp_nw)
+            self.assertIn("scan_directory", sp_nw)
+            self.assertIn("never list folders 1-by-1", sp_nw)
+
+            cfg_eco = DysFuncConfig(
+                provider="cloudflare",
+                cloudflare_account_id="b" * 32,
+                api_keys={"cloudflare": ["cfut_eco"]},
+                permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+                cost_efficient_mode=True,
+                show_thinking=True,
+                thinking_mode="stream",
+            )
+            cfg_eco.set_model_for("cloudflare", "@cf/meta/llama-3.1-8b-instruct")
+            save_config(cfg_eco)
+            self.assertTrue(load_config().cost_efficient_mode)
+
+            # Cost-Efficient Mode caps list_directory rows at 60; OFF does not cap
+            big_entries = [{"name": f"f{i}.txt", "type": "file", "size_human": "1 B", "mtime": "2026"} for i in range(95)]
+            raw_ld = {"ok": True, "path": str(self.tmp), "count": 95, "entries": big_entries}
+            self.assertEqual(len(_compact_tool_result("list_directory", raw_ld, cost_efficient=False)["rows"]), 95)
+            eco_ld = _compact_tool_result("list_directory", raw_ld, cost_efficient=True)
+            self.assertEqual(len(eco_ld["rows"]), 60)
+            self.assertTrue(eco_ld["truncated"])
+
+            # 3. Cost-Efficient Mode coffee break (instant via sleep_fn) + disables thinking + anti-loop tip
+            slept: list[float] = []
+            seen_payloads: list[dict] = []
+
+            def fake_post(url, headers, payload, timeout):
+                seen_payloads.append(copy.deepcopy(payload))
+                n = len(seen_payloads)
+                if n == 1:
+                    return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                        {"id": "c1", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(self.tmp)})}},
+                        {"id": "c2", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(self.tmp)})}},
+                    ]}}]}
+                if n == 2:
+                    return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                        {"id": "c3", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(self.tmp)})}},
+                    ]}}]}
+                return {"choices": [{"message": {"role": "assistant", "content": "Done!"}}]}
+
+            oai_hist: list[dict] = []
+            out_buf = io.StringIO()
+            with redirect_stdout(out_buf):
+                run_ai_turn(
+                    cfg_eco,
+                    self.tmp,
+                    "list folders here",
+                    [],
+                    [],
+                    Style(enabled=False),
+                    http_post=fake_post,
+                    openai_messages=oai_hist,
+                    sleep_fn=slept.append,
+                )
+            self.assertEqual(sum(slept), 20.0)
+            self.assertIn("coffee break", out_buf.getvalue().lower())
+            self.assertIn("Cost-Efficient Mode is ON", out_buf.getvalue())
+            # 3rd list_directory call gets anti-loop tip
+            tool_msgs = [m["content"] for m in oai_hist if m.get("role") == "tool"]
+            self.assertTrue(any("folder_tree or scan_directory" in t for t in tool_msgs))
+            # Cost-Efficient Mode omits "More via run_tool" bloat
+            self.assertNotIn("More via `run_tool`", seen_payloads[0]["messages"][0]["content"])
+
+            # 4. Shift+Enter / Alt+Enter / Ctrl+J multiline sequence parsing
+            self.assertEqual(_parse_key_action("\x1b[13;2u"), ("newline", "\n"))
+            self.assertEqual(_parse_key_action("\x1b[27;2;13~"), ("newline", "\n"))
+            self.assertEqual(_parse_key_action("\x1b\r"), ("newline", "\n"))
+            self.assertEqual(_parse_key_action("\x0a"), ("newline", "\n"))
+            self.assertEqual(_parse_key_action("\r"), ("submit", ""))
+            self.assertEqual(_parse_key_action("\x7f"), ("backspace", ""))
+            self.assertEqual(_parse_key_action("\x03"), ("ctrl_c", ""))
+
+            # 5. Strict slash guard: /models suggests /model and NEVER calls AI; real paths still pass through
+            self.assertEqual(_suggest_slash_command("/models"), "/model")
+            self.assertFalse(_is_real_path_prefix("/models"))
+            self.assertTrue(_is_real_path_prefix(str(self.tmp)))
+            self.assertTrue(_is_real_path_prefix("/home/user/Music"))
+
+            s_buf = io.StringIO()
+            with patch("builtins.input", side_effect=["/models", "/cost off", "/end"]), patch(
+                "dysfunc_cli.ai_agent.run_ai_turn", side_effect=AssertionError("slash cmd must never hit AI!")
+            ), redirect_stdout(s_buf):
+                rc = run_ai_session(Style(enabled=False), target_path=self.tmp)
+            self.assertEqual(rc, 0)
+            sout = s_buf.getvalue()
+            self.assertIn("Did you mean '/model'?", sout)
+            self.assertIn("not sent to AI", sout)
+            self.assertIn("Cost-Efficient Mode: OFF", sout)
+            self.assertFalse(load_config().cost_efficient_mode)
+
+            # 6. Rolling zero-token summarizer preserves tool_call/tool pairs on clean turn boundary
+            long_oai: list[dict] = [{"role": "system", "content": "sys"}]
+            for i in range(6):
+                long_oai.append({"role": "user", "content": f"Organize folder /tmp/job_{i} please"})
+                long_oai.append({"role": "assistant", "tool_calls": [{"id": f"tc_{i}", "type": "function", "function": {"name": "scan_directory", "arguments": "{}"}}]})
+                long_oai.append({"role": "tool", "tool_call_id": f"tc_{i}", "content": json.dumps({"ok": True, "path": f"/tmp/job_{i}", "note": "x" * 200})})
+                long_oai.append({"role": "assistant", "content": f"Finished job {i}"})
+            summ, did = summarize_old_turns([], [], long_oai, max_msgs=6, max_chars=2000, keep_recent=6)
+            self.assertTrue(did)
+            self.assertIn("User asked:", summ)
+            self.assertIn("scan_directory:ok", summ)
+            self.assertEqual(long_oai[1]["role"], "user")  # clean boundary, never orphaned tool response!
+
+            # 7. JSON conversation history save/list/load/CLI/delete
+            sid, spath = save_conversation(
+                None,
+                provider="cohere",
+                dialect="cohere",
+                model="command-a",
+                cwd=self.tmp,
+                cohere_messages=[
+                    {"role": "system", "content": "sys"},
+                    {"role": "user", "content": "Sort my MP3 music folder"},
+                    {"role": "assistant", "content": "All sorted!"},
+                ],
+                gemini_contents=[],
+                openai_messages=[],
+                summary="Earlier summary",
+            )
+            self.assertTrue(spath.exists())
+            listed = list_conversations()
+            self.assertEqual(listed[0]["id"], sid)
+            loaded, _ = load_conversation("1")
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded["summary"], "Earlier summary")
+            cli_buf = io.StringIO()
+            with redirect_stdout(cli_buf):
+                self.assertEqual(cmd_history(["list"], Style(enabled=False)), 0)
+            self.assertIn("Sort my MP3 music folder", cli_buf.getvalue())
+            j_buf = io.StringIO()
+            with redirect_stdout(j_buf):
+                self.assertEqual(cmd_history(["json", sid], Style(enabled=False)), 0)
+            self.assertEqual(json.loads(j_buf.getvalue())["id"], sid)
+            ok_del, _ = delete_conversation(sid)
+            self.assertTrue(ok_del)
+        finally:
+            if old_cfg_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_cfg_env
 
 
 if __name__ == "__main__":

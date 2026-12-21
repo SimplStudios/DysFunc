@@ -240,7 +240,7 @@ HttpGetFn = Callable[[str, dict[str, str], float], dict[str, Any]]
 
 
 def default_http_post(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float = 90.0) -> dict[str, Any]:
-    body = json.dumps(payload).encode("utf-8")
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -568,6 +568,14 @@ def _filtered_specs(exclude_names: set[str] | None = None) -> list[Any]:
     return [t for t in TOOL_SPECS if t.name not in exclude_names]
 
 
+def _compact_schema(params: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(params, dict):
+        return params
+    if "required" in params and not params.get("required"):
+        return {k: v for k, v in params.items() if k != "required"}
+    return params
+
+
 def build_cohere_tools(exclude_names: set[str] | None = None) -> list[dict[str, Any]]:
     return [
         {
@@ -575,7 +583,7 @@ def build_cohere_tools(exclude_names: set[str] | None = None) -> list[dict[str, 
             "function": {
                 "name": t.name,
                 "description": t.description,
-                "parameters": t.parameters,
+                "parameters": _compact_schema(t.parameters),
             },
         }
         for t in _filtered_specs(exclude_names)
@@ -589,7 +597,7 @@ def build_openai_tools(exclude_names: set[str] | None = None) -> list[dict[str, 
             "function": {
                 "name": t.name,
                 "description": t.description,
-                "parameters": t.parameters,
+                "parameters": _compact_schema(t.parameters),
             },
         }
         for t in _filtered_specs(exclude_names)
@@ -601,7 +609,7 @@ def build_gemini_tools(exclude_names: set[str] | None = None) -> list[dict[str, 
         {
             "name": t.name,
             "description": t.description,
-            "parameters": t.parameters,
+            "parameters": _compact_schema(t.parameters),
         }
         for t in _filtered_specs(exclude_names)
     ]
@@ -636,11 +644,13 @@ def call_cohere(
         "Accept": "application/json",
         "User-Agent": f"DysFunction/{__version__}",
     }
+    co_tools = build_cohere_tools(exclude_tools)
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "tools": build_cohere_tools(exclude_tools),
     }
+    if co_tools:
+        payload["tools"] = co_tools
     if "reasoning" in model.lower():
         payload["thinking"] = {"type": "enabled" if thinking_enabled else "disabled"}
 
@@ -705,14 +715,16 @@ def call_gemini(
         "Content-Type": "application/json",
         "User-Agent": f"DysFunction/{__version__}",
     }
+    ge_tools = build_gemini_tools(exclude_tools)
     payload: dict[str, Any] = {
         "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
-        "tools": build_gemini_tools(exclude_tools),
         "generationConfig": {
             "thinkingConfig": {"includeThoughts": bool(thinking_enabled)},
         },
     }
+    if ge_tools and ge_tools[0].get("functionDeclarations"):
+        payload["tools"] = ge_tools
 
     data = http_post(url, headers, payload, 90.0)
     candidates = data.get("candidates") or []
@@ -780,12 +792,14 @@ def call_openai_compat(
     if extra_headers:
         headers.update(extra_headers)
 
+    oa_tools = build_openai_tools(exclude_tools)
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "tools": build_openai_tools(exclude_tools),
-        "tool_choice": "auto",
     }
+    if oa_tools:
+        payload["tools"] = oa_tools
+        payload["tool_choice"] = "auto"
 
     data = http_post(chat_url, headers, payload, 90.0)
     choices = data.get("choices") or []
@@ -830,7 +844,7 @@ def call_openai_compat(
         clean_tcs.append({
             "id": cid,
             "type": "function",
-            "function": {"name": name, "arguments": json.dumps(args)},
+            "function": {"name": name, "arguments": json.dumps(args, separators=(",", ":"), ensure_ascii=False)},
         })
 
     assistant_turn: dict[str, Any] = {"role": "assistant"}

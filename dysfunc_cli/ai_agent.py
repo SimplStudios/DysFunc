@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import difflib
 import getpass
 import json
 import os
+import re
+import select
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from . import __app_name__, __version__
 from .ai_providers import (
@@ -32,7 +35,7 @@ from .ai_providers import (
     format_error_diagnosis,
 )
 from .ai_skills import format_skills_for_prompt, list_all_skills
-from .ai_tools import execute_tool, format_permissions_summary, format_tool_call_preview
+from .ai_tools import TOOL_SPECS, execute_tool, format_permissions_summary, format_tool_call_preview
 from .ascii_art import Style, render_section_header, terminal_width
 from .config import (
     BUILTIN_PROVIDERS,
@@ -62,8 +65,17 @@ from .custom_providers import (
     load_custom_providers,
     save_custom_provider,
 )
+from .history import (
+    delete_conversation,
+    get_history_dir,
+    list_conversations,
+    load_conversation,
+    save_conversation,
+    summarize_old_turns,
+)
 from .markdown_render import render_markdown, visible_len, wrap_ansi_line
 from .memory import (
+    doc_fingerprint,
     ensure_default_docs,
     format_memory_context,
     get_memory_path,
@@ -80,62 +92,422 @@ from .web_search import inspect_site, provider_has_native_search, tavily_search
 
 
 MAX_TOOL_ROUNDS = 20
+_SESSION_DOC_FPS: dict[int, tuple[tuple[int, int] | None, tuple[int, int] | None, tuple[int, int] | None]] = {}
 
 
-def build_system_prompt(cfg: DysFuncConfig, cwd: Path) -> str:
-    """Build lean, token-efficient, permission-aware system prompt for DysFunction AI."""
+_ALWAYS_TOOLS: frozenset[str] = frozenset({"run_tool"})
+_BOOT_TOOLS: tuple[str, ...] = ("read_preferences", "read_memory")
+_CORE_FILE_TOOLS: tuple[str, ...] = (
+    "list_directory",
+    "read_file",
+    "find_files",
+)
+_FILE_EXT_RE = re.compile(
+    r"\b[a-zA-Z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|md|txt|csv|log|yml|yaml|toml|ini|cfg|sh|ps1|bat|html|css|xml|mp3|flac|wav|m4a|ogg|m3u|zip|tar|gz|tgz|rar|7z|pdf|png|jpg|jpeg|webp|gif|mp4|mkv|mov)\b"
+)
+_PATH_LIKE_RE = re.compile(
+    r"(?:~[/\\]|\.{1,2}[/\\]|/[a-zA-Z0-9._-]+|[A-Za-z]:\\|\b[a-zA-Z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|md|txt|csv|log|yml|yaml|toml|ini|cfg|sh|ps1|bat|html|css|xml|mp3|flac|wav|m4a|ogg|m3u|zip|tar|gz|tgz|rar|7z|pdf|png|jpg|jpeg|webp|gif|mp4|mkv|mov)\b)"
+)
+_PKG_MGR_RE = re.compile(r"\b(?:apt|apt-get|pip|pip3|brew|dnf|pacman|yum|npm|pnpm|yarn|cargo|dysfunc)\b", re.I)
+_CASUAL_CHAT_RE = re.compile(
+    r"^(?:h(?:i+|ey+|ello+|eya|owdy)|yo+|sup|what'?s\s+up|wassup|good\s+(?:morning|afternoon|evening)|"
+    r"how\s+(?:are\s+you|r\s+u|you\s+doing|'s\s+it\s+going)|"
+    r"thanks?(?:\s+you|\s+a\s+lot|\s+bro|\s+dude|\s+man)?|ty|thx|cool|nice|awesome|sweet|great|neat|"
+    r"lol|lmao|haha+|hehe+|ok(?:ay)?|k|got\s+it|gotcha|sounds\s+good|bet|word|np|no\s+problem|"
+    r"who\s+are\s+you|help\s+me\s+start)"
+    r"[!?.,\s]*$",
+    re.I,
+)
+_ALL_TOOL_NAMES: tuple[str, ...] = tuple(s.name for s in TOOL_SPECS)
+
+_TOPIC_TOOL_PACKS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("list", "ls", "show file", "show folder", "what's in", "whats in", "inside", "contents", "entries", "browse", "dir", "folder", "files"), ("list_directory", "find_files", "folder_tree", "scan_directory")),
+    (("find", "locate", "where is", "missing", "largest", "biggest", "oldest", "newest"), ("find_files", "list_directory")),
+    (("read", "open", "view", "cat", "show me", "look at", "inspect file", "check file", "line"), ("read_file", "list_directory")),
+    (("create", "write", "new file", "generate", "save file", "add file", "script", "code"), ("write_file", "create_directory", "read_file", "edit_file")),
+    (("edit", "fix", "modify", "rewrite", "tweak", "refactor", "patch", "append", "replace", "bulk", "swap", "multi"), ("edit_file", "read_file", "patch_file", "replace_in_files")),
+    (("move", "copy", "cp", "mv", "transfer", "send"), ("move_or_copy",)),
+    (("delete", "remove", "rm", "erase", "wipe", "trash", "recycle", "bin", "quarantine", "recover"), ("delete_files", "inspect_trash", "view_recycle_bin")),
+    (("exec", "shell", "terminal", "bash", "cmd", "command", "sudo", "apt", "pip", "npm", "git", "curl", "wget", "python", "chmod", "systemctl", "service", "run "), ("run_shell_command", "check_command_job")),
+    (("tree", "structure", "layout", "explore", "project", "overview", "scan", "map"), ("folder_tree", "scan_directory")),
+    (("doc", "tutorial", "changelog", "readme", "guide", "help", "dysfunc", "version", "release", "provider", "settings"), ("read_docs",)),
+    (("search", "web", "google", "tavily", "look up", "lookup", "online", "news", "latest", "current", "price", "weather"), ("search_tool", "inspect_site")),
+    (("url", "http", "https", "www.", "site", "page", "link", "website", "article", "inspect"), ("inspect_site", "search_tool")),
+    (("music", "mp3", "song", "track", "audio", "flac", "wav", "album", "artist", "id3", "playlist", "m3u", "tag"), ("music_audit", "edit_metadata", "create_playlist", "organize_files")),
+    (("metadata", "timestamp", "mtime", "atime", "mode", "date", "year", "genre"), ("edit_metadata", "file_info")),
+    (("perm", "permission", "admin", "access", "allow", "read-only", "readonly", "write on", "write off"), ("check_permissions",)),
+    (("remember", "memory", "note", "forget", "my name", "i use", "i run", "i'm on", "im on", "my pc", "my os", "laptop", "desktop"), ("update_memory", "read_memory")),
+    (("prefer", "preference", "style", "tone", "voice", "shorter", "longer", "concise", "casual", "formal", "always", "never", "from now on", "call me", "talk like"), ("update_preferences", "read_preferences")),
+    (("organize", "sort", "number", "sequence", "pad", "reindex", "clean", "tidy", "declutter", "messy", "arrange"), ("organize_files", "sanitize_names", "prune_empty_dirs", "find_duplicates", "check_integrity", "scan_directory")),
+    (("rename", "ugly", "fat32", "illegal", "double ext", "fix name"), ("sanitize_names",)),
+    (("empty", "prune", "blank"), ("prune_empty_dirs", "check_integrity", "find_files")),
+    (("dupe", "duplicate", "copies", "same file", "hash", "sha"), ("find_duplicates", "file_info")),
+    (("corrupt", "broken", "integrity", "damaged", "symlink", "dangling"), ("check_integrity", "symlink_info")),
+    (("undo", "rollback", "revert", "oops", "mistake", "redo", "receipt", "re-apply"), ("restore_undo", "redo_last_undo", "inspect_receipt")),
+    (("zip", "tar", "tgz", "archive", "compress", "pack", "extract", "unzip", "unpack"), ("archive_files", "extract_archive")),
+    (("grep", "find text", "contain", "mention", "occurrence", "where"), ("search_text",)),
+    (("diff", "compare", "difference", "mismatch", "sync"), ("diff_files", "compare_folders")),
+    (("mkdir", "create folder", "new folder", "scaffold", "batch", "multiple file"), ("create_directory", "batch_create_files", "folder_tree")),
+    (("drive", "usb", "sd", "stick", "mount", "external", "device", "phone", "disk", "space", "storage", "big", "large", "size"), ("discover_drives", "disk_stats", "system_snapshot")),
+    (("system", "os", "kernel", "cpu", "hardware", "info", "stat", "inode"), ("system_snapshot", "file_info")),
+    (("job", "background", "running", "wait", "stop", "kill", "cancel", "download", "install", "compile"), ("check_command_job", "wait_for_command", "stop_command_job")),
+    (("skill",), ("list_skills",)),
+    (("workspace", "default folder", "saved folder"), ("configure_default_folders",)),
+    (("bye", "goodbye", "goodnight", "see ya", "see you", "cya", "done", "all set", "exit", "quit", "later"), ("end_conversation",)),
+)
+
+
+def _kw_matches(kw: str, text: str) -> bool:
+    if " " in kw or "." in kw or "-" in kw:
+        return kw in text
+    if len(kw) <= 4:
+        return re.search(rf"\b{re.escape(kw)}\b", text) is not None
+    return kw in text
+
+
+def _active_permitted_tool_names(cfg: DysFuncConfig, model: str) -> list[str]:
+    perms = cfg.permissions
+    native_search = provider_has_native_search(cfg.provider.lower(), model)
+    allowed: list[str] = []
+    for spec in TOOL_SPECS:
+        p = spec.permission
+        if (p == "open" and not perms.open) or (p == "read" and not perms.read) or (p == "write" and not perms.write) or (p == "admin" and not perms.admin):
+            continue
+        if spec.name == "search_tool" and native_search:
+            continue
+        allowed.append(spec.name)
+    return allowed
+
+
+def _excluded_tools_for_cfg(
+    cfg: DysFuncConfig,
+    model: str,
+    user_text: str = "",
+    history_tools: set[str] | None = None,
+    *,
+    is_boot_turn: bool = False,
+    last_assistant_text: str = "",
+) -> set[str]:
+    """Load only run_tool + turn-1 boot + intent/path/context-matched permitted schemas."""
+    allowed = set(_active_permitted_tool_names(cfg, model))
+    keep = set(_ALWAYS_TOOLS) & allowed
+    if is_boot_turn:
+        keep |= (set(_BOOT_TOOLS) & allowed)
+    if history_tools:
+        non_boot_hist = history_tools - set(_BOOT_TOOLS)
+        keep |= (non_boot_hist & allowed)
+    raw = user_text or ""
+    low_clean = _PATH_LIKE_RE.sub(" ", raw).lower()
+    matched_topic = False
+    if raw:
+        for keywords, tools in _TOPIC_TOOL_PACKS:
+            if any(_kw_matches(kw, low_clean) for kw in keywords):
+                keep |= (set(tools) & allowed)
+                matched_topic = True
+        has_file_ext = bool(_FILE_EXT_RE.search(raw))
+        has_path = bool(_PATH_LIKE_RE.search(raw))
+        if has_file_ext and "read_file" in allowed:
+            keep.add("read_file")
+        if has_path and "update" in low_clean and not _PKG_MGR_RE.search(low_clean):
+            keep |= ({"read_file", "edit_file"} & allowed)
+            matched_topic = True
+        if not matched_topic and has_path:
+            keep |= (set(_CORE_FILE_TOOLS) & allowed)
+    if last_assistant_text:
+        for nm in _ALL_TOOL_NAMES:
+            if nm in allowed and nm != "run_tool" and nm not in _BOOT_TOOLS and nm in last_assistant_text:
+                keep.add(nm)
+    all_names = set(_ALL_TOOL_NAMES)
+    return all_names - keep
+
+
+def _collect_history_tool_names(
+    cohere_messages: list[dict[str, Any]],
+    gemini_contents: list[dict[str, Any]],
+    openai_messages: list[dict[str, Any]],
+) -> set[str]:
+    used: set[str] = set()
+    for mlist in (cohere_messages, openai_messages):
+        for m in mlist:
+            if m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
+                for tc in m["tool_calls"]:
+                    if isinstance(tc, dict):
+                        fn = tc.get("function") or {}
+                        nm = str(fn.get("name", "")).strip()
+                        if nm:
+                            used.add(nm)
+                            if nm == "run_tool":
+                                raw_a = fn.get("arguments")
+                                if isinstance(raw_a, str):
+                                    try:
+                                        parsed = json.loads(raw_a)
+                                        if isinstance(parsed, dict) and parsed.get("name"):
+                                            used.add(str(parsed["name"]))
+                                    except json.JSONDecodeError:
+                                        pass
+    for c in gemini_contents:
+        parts = c.get("parts")
+        if not isinstance(parts, list):
+            continue
+        for p in parts:
+            fc = p.get("functionCall") if isinstance(p, dict) else None
+            if isinstance(fc, dict) and fc.get("name"):
+                nm = str(fc["name"])
+                used.add(nm)
+                if nm == "run_tool" and isinstance(fc.get("args"), dict) and fc["args"].get("name"):
+                    used.add(str(fc["args"]["name"]))
+    return used
+
+
+def _last_assistant_text(
+    cohere_messages: list[dict[str, Any]],
+    gemini_contents: list[dict[str, Any]],
+    openai_messages: list[dict[str, Any]],
+) -> str:
+    for mlist in (openai_messages, cohere_messages):
+        for m in reversed(mlist):
+            if m.get("role") == "assistant":
+                c = m.get("content")
+                if isinstance(c, str) and c:
+                    return c
+                if isinstance(c, list):
+                    txt = " ".join(str(b.get("text", "")) for b in c if isinstance(b, dict))
+                    if txt:
+                        return txt
+                break
+    for c in reversed(gemini_contents):
+        if c.get("role") == "model":
+            parts = c.get("parts")
+            if isinstance(parts, list):
+                txt = " ".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text"))
+                if txt:
+                    return txt
+            break
+    return ""
+
+
+def _doc_fingerprints(cwd: Path) -> tuple[tuple[int, int] | None, tuple[int, int] | None, tuple[int, int] | None]:
+    return (
+        doc_fingerprint(get_preferences_path()),
+        doc_fingerprint(get_memory_path()),
+        doc_fingerprint(get_memory_path(cwd, scope="workspace")),
+    )
+
+
+def _has_live_boot_docs(
+    cohere_messages: list[dict[str, Any]],
+    gemini_contents: list[dict[str, Any]],
+    openai_messages: list[dict[str, Any]],
+) -> bool:
+    """True only while untrimmed read_preferences and read_memory tool outputs remain in active history."""
+    live: set[str] = set()
+    for mlist in (cohere_messages, openai_messages):
+        tc_names: dict[str, str] = {}
+        for m in mlist:
+            if m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
+                for tc in m["tool_calls"]:
+                    if isinstance(tc, dict):
+                        fn = tc.get("function") or {}
+                        nm = str(fn.get("name", ""))
+                        if nm == "run_tool" and isinstance(fn.get("arguments"), str):
+                            try:
+                                parsed = json.loads(fn["arguments"])
+                                if isinstance(parsed, dict) and parsed.get("name"):
+                                    nm = str(parsed["name"])
+                            except json.JSONDecodeError:
+                                pass
+                        if tc.get("id") and nm:
+                            tc_names[str(tc["id"])] = nm
+            elif m.get("role") == "tool" and isinstance(m.get("content"), str):
+                tn = tc_names.get(str(m.get("tool_call_id", "")), "")
+                if tn in _BOOT_TOOLS and "[older output trimmed]" not in m["content"] and "...[trimmed]" not in m["content"]:
+                    live.add(tn)
+    for c in gemini_contents:
+        parts = c.get("parts")
+        if not isinstance(parts, list):
+            continue
+        for p in parts:
+            fr = p.get("functionResponse") if isinstance(p, dict) else None
+            if isinstance(fr, dict):
+                nm = str(fr.get("name", ""))
+                if nm in _BOOT_TOOLS:
+                    resp_s = json.dumps(fr.get("response", {}))
+                    if "[older output trimmed]" not in resp_s and "[trimmed]" not in resp_s:
+                        live.add(nm)
+    return {"read_preferences", "read_memory"} <= live
+
+
+_PROMPT_NAMED_TOOLS: frozenset[str] = frozenset({
+    "list_skills",
+    "check_permissions",
+    "read_docs",
+    "search_tool",
+    "inspect_site",
+    "move_or_copy",
+    "run_shell_command",
+    "view_recycle_bin",
+    "read_preferences",
+    "read_memory",
+    "update_memory",
+    "update_preferences",
+    "restore_undo",
+    "redo_last_undo",
+    "end_conversation",
+    "run_tool",
+})
+
+
+def _is_casual_chat(user_text: str, last_assistant_text: str, history_tools: set[str]) -> bool:
+    """True only for unambiguous pure greetings/small-talk with no active tool context."""
+    s = (user_text or "").strip()
+    if not s or len(s) > 40:
+        return False
+    if _PATH_LIKE_RE.search(s):
+        return False
+    if not _CASUAL_CHAT_RE.match(s):
+        return False
+    # Never hijack a reply if the AI just mentioned a tool name (e.g. offering to run something).
+    if last_assistant_text and any(
+        nm in last_assistant_text for nm in _ALL_TOOL_NAMES if nm not in _BOOT_TOOLS and nm != "run_tool"
+    ):
+        return False
+    return True
+
+
+def _build_casual_prompt(cfg: DysFuncConfig, cwd: Path, *, boot_req: bool, include_memory: bool) -> str:
+    """Ultra-lean prompt for pure casual/greeting turns (~180–280 chars)."""
+    perms = cfg.permissions
+    pstr = (
+        f"Open={'ON' if perms.open else 'OFF'} "
+        f"Read={'ON' if perms.read else 'OFF'} "
+        f"Write={'ON' if perms.write else 'OFF'} "
+        f"Admin={'ON' if perms.admin else 'OFF'}"
+    )
+    mem_block = ""
+    if include_memory:
+        mc = format_memory_context(cwd, compact_headers=True)
+        if mc:
+            mem_block = f"\n{mc}"
+    base = (
+        f"{__app_name__} AI v{__version__} (SimplStudios) — warm, friendly file organizer. "
+        f"Match their vibe; PREFERENCES.md sets how you talk (/prefs).\n"
+        f"{get_os_display_name()} | {cwd} | {pstr}{mem_block}"
+    )
+    if boot_req:
+        return (
+            base
+            + "\nFIRST TURN REQUIREMENT: call `read_preferences()` and `read_memory()` once before replying "
+            + "(skip any already called this turn)."
+        )
+    return base
+
+
+def build_system_prompt(
+    cfg: DysFuncConfig,
+    cwd: Path,
+    *,
+    include_memory: bool = True,
+    active_tool_names: set[str] | None = None,
+    conversation_summary: str = "",
+) -> str:
+    """Build ultra-lean, strictly permission-aware system prompt for DysFunction AI."""
     perms = cfg.permissions
     ws = cfg.default_workspace or str(cwd)
-    saved_dirs = ", ".join(cfg.default_folders) if cfg.default_folders else "(none)"
-    mem_context = format_memory_context(cwd)
-    active_model = cfg.active_model() or "(not selected)"
+    saved_dirs = ", ".join(cfg.default_folders) if cfg.default_folders else ""
+    active_model = cfg.active_model() or "(unset)"
     pname = provider_display_name(cfg.provider)
     os_name = get_os_display_name()
     native_search = provider_has_native_search(cfg.provider, active_model)
-    search_line = (
-        f"- Web search: use your provider's built-in search natively; use `inspect_site(url=...)` to read a specific page.\n"
-        if native_search
-        else f"- search_tool(query=..., max_results=5, search_depth='basic'|'advanced', topic='general'|'news') — default Tavily web search (needs key via `/tavily`).\n"
-             f"- inspect_site(url=..., max_chars=8000) — read & summarize a specific webpage cleanly.\n"
+    search_parts: list[str] = []
+    if perms.open:
+        search_parts.append(
+            "Web: built-in search natively; `inspect_site` reads URLs."
+            if native_search
+            else "Web: `search_tool`/`inspect_site`."
+        )
+    allowed_names = _active_permitted_tool_names(cfg, active_model)
+    shown_set = set(active_tool_names) if active_tool_names is not None else (_ALWAYS_TOOLS | set(_BOOT_TOOLS))
+    # Only mark tools as "already named in prompt" if we actually mention them below!
+    prompt_named: set[str] = {
+        "check_permissions",
+        "read_docs",
+        "list_skills",
+        "read_preferences",
+        "read_memory",
+        "update_memory",
+        "update_preferences",
+        "end_conversation",
+        "run_tool",
+    }
+    tool_ref_notes: list[str] = ["`read_docs`: tutorial/changelog/readme/ai_guide/custom_providers."]
+    if perms.open:
+        prompt_named.add("inspect_site")
+        if not native_search:
+            prompt_named.add("search_tool")
+        tool_ref_notes.extend(search_parts)
+    if perms.write:
+        prompt_named.update({"move_or_copy", "restore_undo", "redo_last_undo"})
+        tool_ref_notes.append("`move_or_copy`: Downloads/globs.")
+    if perms.admin:
+        prompt_named.update({"run_shell_command", "view_recycle_bin"})
+        tool_ref_notes.append("Admin: `run_shell_command` (bg `job_id`, hidden `sudo`), `view_recycle_bin`.")
+
+    extra_tools = [n for n in allowed_names if n not in (shown_set | prompt_named)]
+    if cfg.cost_efficient_mode:
+        extra_line = ""
+    else:
+        extra_line = f"- More via `run_tool`: {', '.join(extra_tools)}\n" if extra_tools else ""
+
+    off_labels = [
+        lbl
+        for lbl, on in (("Open", perms.open), ("Read", perms.read), ("Write", perms.write), ("Admin", perms.admin))
+        if not on
+    ]
+    banned_line = (
+        f"BANNED (OFF — do NOT call): {', '.join(off_labels)}. Ask user to toggle via /permissions.\n"
+        if off_labels
+        else ""
+    )
+    eco_line = "Cost-Efficient Mode: ON (stay super concise, batch calls, minimal tool hops).\n" if cfg.cost_efficient_mode else ""
+
+    env_parts = [f"OS={os_name}", f"cwd={cwd}"]
+    if ws != str(cwd):
+        env_parts.append(f"ws={ws}")
+    if saved_dirs:
+        env_parts.append(f"saved={saved_dirs}")
+    env_parts.extend(["reports=dysfunc-data/", f"model={pname}/{active_model}", f"ret={cfg.retention_days}d"])
+    mem_block = ""
+    if include_memory:
+        mem_context = format_memory_context(cwd, compact_headers=True)
+        if mem_context:
+            mem_block = f"\n{mem_context}\n"
+    summary_block = f"Summary of earlier chat: {conversation_summary}\n" if conversation_summary else ""
+    undo_rule = (
+        "4. Apologize for mistakes; undo with `restore_undo` (`redo_last_undo` re-applies).\n"
+        if perms.write
+        else "4. Apologize for mistakes clearly and explain next steps.\n"
     )
     return (
-        f"You are {__app_name__} AI (v{__version__}), made by SimplStudios — a free, open-source file organizer and "
-        f"alternative to Claude Code / Claude Cowork.\n"
-        f"Voice: talk like a sharp, genuine friend — natural contractions, concise and real. "
-        f"Skip stiff filler ('Certainly!', 'I would be happy to assist', 'As an AI', 'Let me know if you need anything else!'). "
-        f"When the user is hyped or celebrating a win, match their excitement naturally! When they're chill or focused, keep your energy calm and crisp.\n\n"
-        f"Env: OS={os_name} | cwd={cwd} | workspace={ws} | saved={saved_dirs} | reports=dysfunc-data/ | "
-        f"model={pname}/{active_model} | retention={cfg.retention_days}d\n\n"
-        f"{mem_context}\n\n"
-        f"ACTIVE AGENT SKILLS:\n{format_skills_for_prompt()}\n\n"
-        f"PERMISSIONS (user can toggle these at ANY time mid-chat with `/permissions` or `dysfunc settings` — live right away!):\n"
-        f"- {format_permissions_summary(perms)}\n"
-        f"  Open: list_directory, scan_directory, find_files, disk_stats, music_audit, discover_drives, folder_tree, compare_folders, symlink_info, system_snapshot.\n"
-        f"  Read: read_file, search_text, file_info, find_duplicates, check_integrity, inspect_trash, inspect_receipt, diff_files.\n"
-        f"  Write: write_file, create_directory, batch_create_files, edit_file, patch_file, replace_in_files, move_or_copy, archive_files, extract_archive, edit_metadata, delete_files, organize_files, sanitize_names, prune_empty_dirs, create_playlist, restore_undo, redo_last_undo.\n"
-        f"  Admin (OFF by default): system paths, view_recycle_bin (Linux/macOS/Windows Trash/Recycle Bin), run_shell_command, check_command_job, wait_for_command, stop_command_job.\n"
-        f"  Always on: check_permissions, read_docs, list_skills, configure_default_folders, read_memory, update_memory, read_preferences, update_preferences, "
-        f"{'inspect_site' if native_search else 'search_tool, inspect_site'}, end_conversation.\n"
-        f"NEVER say permissions can't change mid-chat. If asked about permissions, call `check_permissions()` first.\n\n"
-        f"Exact Tool-Calling Reference (your project files & tools):\n"
-        f"- check_permissions() | read_docs(doc='tutorial'|'changelog'|'readme'|'ai_guide'|'custom_providers'|'list', query=...)\n"
-        f"{search_line}"
-        f"- move_or_copy(src=..., sources=[...], dst=..., mode='move'|'copy', conflict='skip'|'rename'|'overwrite') — supports Downloads, folders & globs.\n"
-        f"- view_recycle_bin(query=..., sort_by='date_desc'|'size_desc'|'name', limit=60) — ADMIN.\n"
-        f"- run_shell_command(command=..., cwd=..., watch_timeout=15, hard_timeout=false, grep=..., head_lines=..., tail_lines=..., save_output_to=...) — ADMIN. "
-        f"Long commands (downloads/installs/builds) stay ALIVE in the background as a virtual computer job returning `job_id`! "
-        f"NEVER ask the user for their sudo password — the terminal detects sudo prompts and lets them type it secretly while the command keeps running.\n"
-        f"- check_command_job(job_id=...) | wait_for_command(job_id=..., timeout=45) | stop_command_job(job_id=...) — monitor/celebrate background jobs when done!\n"
-        f"- write_file / batch_create_files / edit_file / patch_file / replace_in_files / archive_files / extract_archive / edit_metadata / folder_tree / compare_folders / diff_files / organize_files / restore_undo / redo_last_undo / inspect_receipt.\n"
-        f"- update_memory(content=..., mode='append'|'replace', scope='global'|'workspace') | update_preferences(content=..., mode='append'|'replace').\n\n"
-        f"Working Rules:\n"
-        f"0. FIRST CHAT TURN (ONCE BEFORE SPEAKING): On the very first message of a new chat session, ALWAYS call `read_preferences()` and `read_memory()` once before saying anything to the user so you honor their latest tone, rules, and saved context. Do NOT repeat those calls on later turns unless asked or after updating them.\n"
-        f"1. Be cooperative, inspect first, execute cleanly, report exact numbers (prev→new sizes when editing/moving).\n"
-        f"2. Refer to `MEMORY.md`, `PREFERENCES.md`, skills, docs, and your built-in tools naturally as your **project files**. Constantly update `MEMORY.md` (`update_memory`) with useful facts (OS, folders, habits, projects, cleanups) and update `PREFERENCES.md` (`update_preferences`) immediately whenever the user says how they want you to act or talk.\n"
-        f"3. Treat system files with EXTREME care even when Admin is ON (inspect first, surgical edits, confirm risky/irreversible changes). On regular user folders, stay relaxed and helpful — never bring up unprompted legal warnings or disclaimers.\n"
-        f"4. Own mistakes sincerely and use `restore_undo` (`redo_last_undo` exists too).\n"
-        f"5. If the user says bye/done, double-check casually before calling `end_conversation`.\n"
-        f"6. When a background job finishes, summarize the result and continue with the next step — or celebrate with them if it's a win!\n"
+        f"{__app_name__} AI v{__version__} by SimplStudios — free open-source file organizer, alternative to Claude Code/Cowork.\n"
+        f"Voice: warm, friendly friend — natural contractions, concise; match their excitement on wins, calm otherwise. PREFERENCES.md always controls how you talk (/prefs).\n"
+        f"Env: {' | '.join(env_parts)}\n"
+        f"{eco_line}"
+        f"{summary_block}"
+        f"{mem_block}"
+        f"Skills: {format_skills_for_prompt()}\n"
+        f"Permissions (changeable ANY time mid-chat via `/permissions`; call `check_permissions` if asked): {format_permissions_summary(perms)}.\n"
+        f"{banned_line}"
+        f"Exact Tool-Calling Reference (project files & notes):\n"
+        f"{extra_line}"
+        f"- {' '.join(tool_ref_notes)}\n"
+        f"Rules:\n"
+        f"0. FIRST CHAT TURN: call `read_preferences()` and `read_memory()` once before replying; skip later unless asked/updated.\n"
+        f"1. Cooperative; inspect first, execute cleanly, report prev→new sizes.\n"
+        f"2. Call `MEMORY.md`, `PREFERENCES.md`, skills, docs & tools your **project files**. Save facts via `update_memory` & style via `update_preferences`.\n"
+        f"3. Treat system files with EXTREME care (confirm risky edits); relax on user folders — no unprompted legal warnings.\n"
+        f"{undo_rule}"
+        f"5. Efficiency: map drives/folders first via `folder_tree`/`scan_directory`/`discover_drives` in 1 call (never list folders 1-by-1 or guess from memory); batch edits/moves/creates.\n"
+        f"6. On bye/done, confirm casually before `end_conversation`.\n"
     )
 
 
@@ -322,27 +694,127 @@ def _render_error_card(exc: ProviderError, style: Style) -> None:
     print("")
 
 
+_KEEP_FALSE_KEYS = frozenset({"ok", "returncode", "truncated", "error", "content", "stdout", "stderr"})
+
+
+def _strip_noise_keys(d: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in d.items():
+        if k in _KEEP_FALSE_KEYS:
+            out[k] = v
+            continue
+        if v is None or v == "" or v == [] or v is False:
+            continue
+        out[k] = v
+    return out
+
+
+def _compact_tool_result(
+    tool_name: str,
+    result: dict[str, Any],
+    *,
+    cost_efficient: bool = False,
+) -> dict[str, Any]:
+    """Column-pack & strip redundant/empty fields from tool outputs sent to the AI (keeps UI cards untouched)."""
+    if not isinstance(result, dict) or not result.get("ok"):
+        return result
+    if tool_name == "list_directory" and isinstance(result.get("entries"), list):
+        entries = result["entries"]
+        truncated = bool(result.get("truncated"))
+        if cost_efficient and len(entries) > 60:
+            entries = entries[:60]
+            truncated = True
+        rows: list[list[Any]] = []
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            tp = str(e.get("type", ""))
+            tshort = "d" if tp == "dir" else ("l" if tp == "symlink" else ("f" if tp == "file" else tp))
+            rows.append([e.get("name", ""), tshort, e.get("size_human", ""), e.get("mtime", "")])
+        out: dict[str, Any] = {"ok": True, "path": result.get("path", ""), "count": result.get("count", len(rows)), "cols": ["name", "type", "size", "mtime"], "rows": rows}
+        if truncated:
+            out["truncated"] = True
+        return _strip_noise_keys(out)
+    if tool_name == "find_files" and isinstance(result.get("matches"), list):
+        paths = [str(m.get("path", "")) for m in result["matches"] if isinstance(m, dict) and m.get("path")]
+        prefix = ""
+        if len(paths) > 1:
+            try:
+                cp = os.path.commonpath(paths)
+                if cp and cp != os.sep:
+                    prefix = cp
+            except ValueError:
+                prefix = ""
+        rows = []
+        for m in result["matches"]:
+            if not isinstance(m, dict):
+                continue
+            p = str(m.get("path", ""))
+            rel = os.path.relpath(p, prefix) if prefix and p else p
+            rows.append([rel, m.get("size_human", ""), m.get("mtime", "")])
+        out = {"ok": True, "count": result.get("count", len(rows)), "cols": ["path", "size", "mtime"], "rows": rows}
+        if prefix:
+            out["root"] = prefix
+        return _strip_noise_keys(out)
+    if tool_name == "scan_directory":
+        out = {k: v for k, v in result.items() if k not in ("total_bytes", "profile_label")}
+        if isinstance(result.get("categories"), list):
+            out["categories"] = [
+                [c.get("category", ""), c.get("count", 0), c.get("human", "")] if isinstance(c, dict) else c
+                for c in result["categories"]
+            ]
+        return _strip_noise_keys(out)
+    if tool_name == "search_tool" and isinstance(result.get("results"), list):
+        slim_res = []
+        for r in result["results"]:
+            if isinstance(r, dict):
+                slim_res.append(_strip_noise_keys({k: v for k, v in r.items() if k not in ("domain", "score")}))
+            else:
+                slim_res.append(r)
+        return _strip_noise_keys({k: (slim_res if k == "results" else v) for k, v in result.items()})
+    if tool_name in ("read_preferences", "read_memory") and isinstance(result.get("content"), str):
+        compact_txt = "\n".join(ln.rstrip() for ln in result["content"].splitlines() if ln.strip())
+        return _strip_noise_keys({**result, "content": compact_txt})
+    return _strip_noise_keys(result)
+
+
+def _compact_json(obj: Any) -> str:
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+
+
 def _compact_history(
     cohere_messages: list[dict[str, Any]],
     gemini_contents: list[dict[str, Any]],
     openai_messages: list[dict[str, Any]],
-    keep_recent: int = 8,
-    max_old_chars: int = 700,
+    keep_recent: int = 6,
+    max_old_chars: int = 260,
 ) -> None:
-    """Silently trim oversized tool payloads from older turns to save tokens without hurting quality."""
+    """Silently trim oversized/redundant tool payloads from older turns to cut token costs."""
     def _shrink_str(s: str) -> str:
         if len(s) <= max_old_chars:
             return s
-        return s[:max_old_chars] + f"... [older output trimmed, {len(s)} chars]"
+        return s[:max_old_chars] + "...[older output trimmed]"
 
+    seen_snapshot_tools = {"read_preferences", "read_memory", "list_skills", "check_permissions"}
     for msg_list in (cohere_messages, openai_messages):
         if len(msg_list) <= keep_recent + 1:
             continue
         cutoff = len(msg_list) - keep_recent
+        tc_names: dict[str, str] = {}
         for i in range(1, cutoff):
             m = msg_list[i]
+            if m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
+                for tc in m["tool_calls"]:
+                    if isinstance(tc, dict):
+                        fn = tc.get("function") or {}
+                        if tc.get("id") and fn.get("name"):
+                            tc_names[str(tc["id"])] = str(fn["name"])
             if m.get("role") == "tool" and isinstance(m.get("content"), str):
-                m["content"] = _shrink_str(m["content"])
+                tname = tc_names.get(str(m.get("tool_call_id", "")), "")
+                if tname in seen_snapshot_tools and len(m["content"]) > 80:
+                    m["content"] = '{"ok":true,"note":"[older output trimmed]"}'
+                else:
+                    m["content"] = _shrink_str(m["content"])
 
     if len(gemini_contents) > keep_recent:
         cutoff = len(gemini_contents) - keep_recent
@@ -355,8 +827,11 @@ def _compact_history(
                 if isinstance(fr, dict) and isinstance(fr.get("response"), dict):
                     res = fr["response"].get("result")
                     if res is not None:
-                        raw = json.dumps(res)
-                        if len(raw) > max_old_chars:
+                        tname = str(fr.get("name", ""))
+                        raw = _compact_json(res)
+                        if tname in seen_snapshot_tools and len(raw) > 180:
+                            fr["response"]["result"] = {"ok": True, "summary": "[older output trimmed]", "trimmed": True}
+                        elif len(raw) > max_old_chars:
                             fr["response"]["result"] = {"summary": _shrink_str(raw), "trimmed": True}
 
 
@@ -1226,6 +1701,7 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
                 MenuItem("tavily", f"Web Search — Tavily API Key ({tlabel})", badge="WEB"),
                 MenuItem("workspace", f"Default Coding Folders ({ws_label})", badge="DIR"),
                 MenuItem("perms", f"AI Permissions ({format_permissions_summary(cfg.permissions)})", badge="PERMS"),
+                MenuItem("cost", f"Cost-Efficient Mode ({'ON · coffee breaks + lean caps' if cfg.cost_efficient_mode else 'OFF · full power'})", badge="ECO"),
                 MenuItem("thinking", f"Thinking Display ({cfg.thinking_mode})", badge="UX"),
                 MenuItem("more", f"Retention ({ret_label}) & Updates ({'auto' if cfg.auto_update else 'manual'})", badge="SYS"),
                 MenuItem("done", "Save & Exit Settings", badge="SAVE"),
@@ -1251,6 +1727,11 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
             configure_workspace_interactive(cfg, style)
         elif choice.key == "perms":
             configure_permissions_interactive(cfg, style)
+        elif choice.key == "cost":
+            cfg.cost_efficient_mode = not cfg.cost_efficient_mode
+            save_config(cfg)
+            state_lbl = "ON — cute ~20s coffee breaks between large tool rounds & leaner caps" if cfg.cost_efficient_mode else "OFF — full power, zero stripping or waits"
+            print(f"\n  {style.bright_green('✓')} Cost-Efficient Mode is now {state_lbl}.")
         elif choice.key == "thinking":
             picked = select_menu(
                 "How should AI thinking appear?",
@@ -1384,9 +1865,19 @@ def _dispatch_provider_call(
     openai_messages: list[dict[str, Any]],
     http_post: HttpPostFn,
     thinking_enabled: bool,
+    user_text: str = "",
+    exclude_tools: set[str] | None = None,
 ) -> AIResponse:
     pid = cfg.provider.lower()
-    exclude = {"search_tool"} if provider_has_native_search(pid, model) else None
+    if exclude_tools is None:
+        hist_tools = _collect_history_tool_names(cohere_messages, gemini_contents, openai_messages)
+        last_asst = _last_assistant_text(cohere_messages, gemini_contents, openai_messages)
+        is_boot = not ({"read_preferences", "read_memory"} <= hist_tools) and (len(hist_tools) == 0)
+        exclude: set[str] | None = _excluded_tools_for_cfg(
+            cfg, model, user_text=user_text, history_tools=hist_tools, is_boot_turn=is_boot, last_assistant_text=last_asst
+        ) or None
+    else:
+        exclude = exclude_tools or None
     if pid == "cohere":
         return call_cohere(api_key, model, cohere_messages, http_post=http_post, thinking_enabled=thinking_enabled, exclude_tools=exclude)
     if pid == "gemini":
@@ -1422,6 +1913,262 @@ def _dispatch_provider_call(
     )
 
 
+_KNOWN_SLASH_COMMANDS: frozenset[str] = frozenset({
+    "/help",
+    "/search",
+    "/inspect",
+    "/tavily",
+    "/cloudflare",
+    "/cf",
+    "/jobs",
+    "/provider",
+    "/providers",
+    "/keys",
+    "/key",
+    "/model",
+    "/think",
+    "/t",
+    "/memory",
+    "/mem",
+    "/prefs",
+    "/preferences",
+    "/workspace",
+    "/ws",
+    "/skills",
+    "/undo",
+    "/redo",
+    "/permissions",
+    "/settings",
+    "/cost",
+    "/eco",
+    "/history",
+    "/hist",
+    "/chats",
+    "/resume",
+    "/clear",
+    "/end_convo",
+    "/end",
+    "/exit",
+    "/quit",
+    "/q",
+})
+
+
+def _is_real_path_prefix(text: str) -> bool:
+    """True only when a '/...' input is actually a filesystem path (e.g. /home/user/Music)."""
+    s = (text or "").strip()
+    if not s.startswith("/"):
+        return False
+    first_tok = s.split(maxsplit=1)[0]
+    if first_tok.count("/") >= 2:
+        return True
+    try:
+        return len(first_tok) > 1 and Path(os.path.expanduser(first_tok)).exists()
+    except OSError:
+        return False
+
+
+def _suggest_slash_command(cmd: str) -> str | None:
+    """Return closest known slash command suggestion (e.g. '/models' -> '/model')."""
+    matches = difflib.get_close_matches(cmd.lower(), sorted(_KNOWN_SLASH_COMMANDS), n=1, cutoff=0.6)
+    return matches[0] if matches else None
+
+
+def _parse_key_action(seq: str) -> tuple[str, str]:
+    """
+    Classify a terminal escape/key sequence for multiline chat input.
+    Returns (action, payload) where action is one of:
+    'submit', 'newline', 'backspace', 'ctrl_c', 'ctrl_d', 'ignore', 'text'.
+    """
+    if seq in ("\x1b[13;2u", "\x1b[27;2;13~", "\x1b\r", "\x1b\n", "\x0a"):
+        return "newline", "\n"
+    if seq == "\r":
+        return "submit", ""
+    if seq in ("\x7f", "\x08"):
+        return "backspace", ""
+    if seq == "\x03":
+        return "ctrl_c", ""
+    if seq == "\x04":
+        return "ctrl_d", ""
+    if seq.startswith("\x1b"):
+        return "ignore", ""
+    return "text", seq
+
+
+def _read_chat_input(style: Style) -> str:
+    """
+    Zero-dependency multiline chat input reader.
+    Supports Shift+Enter / Alt+Enter / Ctrl+J for newlines and bracketed paste on TTYs.
+    Falls back cleanly to built-in input() for non-TTY stdin (pipes/tests).
+    """
+    prefix = f"  {style.bright_green('│')}  "
+    cont_prefix = f"  {style.dim('│')}  "
+    if not sys.stdin.isatty():
+        return input(prefix).strip()
+
+    if os.name == "nt":
+        try:
+            import msvcrt
+
+            sys.stdout.write(prefix)
+            sys.stdout.flush()
+            buf: list[str] = []
+            while True:
+                ch = msvcrt.getwch()
+                if ch == "\x03":
+                    raise KeyboardInterrupt
+                if ch == "\x04":
+                    if not buf:
+                        raise EOFError
+                    continue
+                if ch in ("\r", "\n"):
+                    if ch == "\n":
+                        buf.append("\n")
+                        sys.stdout.write("\n" + cont_prefix)
+                        sys.stdout.flush()
+                        continue
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    return "".join(buf).strip()
+                if ch in ("\x08", "\x7f"):
+                    if buf:
+                        removed = buf.pop()
+                        if removed == "\n":
+                            sys.stdout.write("\r\n" + cont_prefix + "".join(buf).rsplit("\n", 1)[-1])
+                        else:
+                            sys.stdout.write("\b \b")
+                        sys.stdout.flush()
+                    continue
+                if ch in ("\x00", "\xe0"):
+                    msvcrt.getwch()  # consume extended key code
+                    continue
+                buf.append(ch)
+                sys.stdout.write(ch)
+                sys.stdout.flush()
+        except ImportError:
+            return input(prefix).strip()
+
+    try:
+        import termios
+        import tty
+    except ImportError:
+        return input(prefix).strip()
+
+    fd = sys.stdin.fileno()
+    old_attrs = termios.tcgetattr(fd)
+    buf = []
+    pasting = False
+    try:
+        # Enable bracketed paste + kitty keyboard protocol (silently ignored by terminals that don't support it)
+        sys.stdout.write(prefix + "\x1b[?2004h\x1b[>1u")
+        sys.stdout.flush()
+        tty.setraw(fd)
+        while True:
+            raw_b = os.read(fd, 1)
+            if not raw_b:
+                raise EOFError
+            ch = raw_b.decode("utf-8", errors="ignore")
+            seq = ch
+            if ch == "\x1b":
+                # Collect full escape sequence quickly if bytes follow
+                while True:
+                    rlist, _, _ = select.select([fd], [], [], 0.025)
+                    if not rlist:
+                        break
+                    more = os.read(fd, 1).decode("utf-8", errors="ignore")
+                    if not more:
+                        break
+                    seq += more
+                    if seq.endswith(("~", "u")) or (len(seq) >= 3 and seq[1] == "[" and more.isalpha()):
+                        break
+                    if len(seq) == 2 and more in ("\r", "\n"):
+                        break
+                if seq == "\x1b[200~":
+                    pasting = True
+                    continue
+                if seq == "\x1b[201~":
+                    pasting = False
+                    continue
+
+            if pasting:
+                if seq in ("\r", "\n"):
+                    buf.append("\n")
+                    sys.stdout.write("\r\n" + cont_prefix)
+                elif seq:
+                    buf.append(seq)
+                    sys.stdout.write(seq)
+                sys.stdout.flush()
+                continue
+
+            action, payload = _parse_key_action(seq)
+            if action == "ctrl_c":
+                sys.stdout.write("\r\n")
+                sys.stdout.flush()
+                raise KeyboardInterrupt
+            if action == "ctrl_d":
+                if not buf:
+                    sys.stdout.write("\r\n")
+                    sys.stdout.flush()
+                    raise EOFError
+                continue
+            if action == "submit":
+                sys.stdout.write("\r\n")
+                sys.stdout.flush()
+                return "".join(buf).strip()
+            if action == "newline":
+                buf.append("\n")
+                sys.stdout.write("\r\n" + cont_prefix)
+                sys.stdout.flush()
+                continue
+            if action == "backspace":
+                if buf:
+                    removed = buf.pop()
+                    if removed == "\n":
+                        # Redraw previous line cleanly
+                        tail = "".join(buf).rsplit("\n", 1)[-1]
+                        sys.stdout.write(f"\x1b[1A\r\x1b[2K{cont_prefix if chr(10) in ''.join(buf) else prefix}{tail}")
+                    else:
+                        sys.stdout.write("\b \b")
+                    sys.stdout.flush()
+                continue
+            if action == "text" and payload:
+                buf.append(payload)
+                sys.stdout.write(payload)
+                sys.stdout.flush()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        sys.stdout.write("\x1b[<u\x1b[?2004l")
+        sys.stdout.flush()
+
+
+def _coffee_break(
+    seconds: int,
+    style: Style,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
+    """Cute cooldown pause between large tool rounds when Cost-Efficient Mode is ON."""
+    if seconds <= 0:
+        return
+    print(
+        f"  {style.dim('☕ Quick coffee break (')}Cost-Efficient Mode is ON"
+        f"{style.dim(f') — waiting {seconds}s to keep rate/token spikes low. Press Ctrl+C to skip.')}"
+    )
+    try:
+        for rem in range(seconds, 0, -1):
+            if sys.stdout.isatty():
+                sys.stdout.write(f"\r  {style.dim(f'☕ Sipping coffee... {rem:>2}s left ')}")
+                sys.stdout.flush()
+            sleep_fn(1.0)
+        if sys.stdout.isatty():
+            sys.stdout.write("\r\x1b[2K")
+            sys.stdout.flush()
+    except KeyboardInterrupt:
+        if sys.stdout.isatty():
+            sys.stdout.write("\r\x1b[2K")
+            sys.stdout.flush()
+        print(f"  {style.dim('☕ Break skipped — right back to work!')}")
+
+
 def run_ai_turn(
     cfg: DysFuncConfig,
     cwd: Path,
@@ -1432,17 +2179,21 @@ def run_ai_turn(
     http_post: HttpPostFn = default_http_post,
     thought_history: list[dict[str, Any]] | None = None,
     openai_messages: list[dict[str, Any]] | None = None,
+    *,
+    summary_state: dict[str, str] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[str, bool]:
     """
     Execute one full user turn (including multi-step tool calling & automatic API key rotation).
     Returns (final_assistant_text, should_exit_chat).
     """
     cfg.auto_save_active_key()
-    base_system_prompt = build_system_prompt(cfg, cwd)
     api_key = cfg.active_api_key()
     model = cfg.active_model()
     dialect = provider_dialect(cfg.provider)
     oai_msgs = openai_messages if openai_messages is not None else []
+    sum_box = summary_state if summary_state is not None else {"summary": ""}
+    eco = bool(cfg.cost_efficient_mode)
 
     if dialect == "cohere":
         is_first_turn = not cohere_messages
@@ -1451,20 +2202,57 @@ def run_ai_turn(
     else:
         is_first_turn = not oai_msgs
 
-    system_prompt = (
-        base_system_prompt
-        + "\nFIRST TURN REQUIREMENT: This is the first message of a new chat session. "
-        + "Before writing any reply to the user, call `read_preferences()` and `read_memory()` once right now "
-        + "(skip any you already called in this turn).\n"
-        if is_first_turn
-        else base_system_prompt
-    )
+    def _build_turn_state(boot_req: bool) -> tuple[str, set[str]]:
+        hist_tools = _collect_history_tool_names(cohere_messages, gemini_contents, oai_msgs)
+        last_asst = _last_assistant_text(cohere_messages, gemini_contents, oai_msgs)
+        has_live_both = _has_live_boot_docs(cohere_messages, gemini_contents, oai_msgs)
+        doc_fp = _doc_fingerprints(cwd)
+        session_key = id(cohere_messages if dialect == "cohere" else (gemini_contents if dialect == "gemini" else oai_msgs))
+        if boot_req:
+            _SESSION_DOC_FPS.pop(session_key, None)
+        elif len(_SESSION_DOC_FPS) > 64:
+            _SESSION_DOC_FPS.clear()
+        prev_fp = _SESSION_DOC_FPS.get(session_key)
+        doc_changed = prev_fp is not None and prev_fp != doc_fp
+        include_mem = (not boot_req) and ((not has_live_both) or doc_changed)
+        if include_mem or has_live_both:
+            _SESSION_DOC_FPS[session_key] = doc_fp
+        # Ultra-tiny casual chat fast path: pure greetings/small-talk skip tool catalog & file essays completely!
+        if _is_casual_chat(user_text, last_asst, hist_tools):
+            allowed = set(_active_permitted_tool_names(cfg, model))
+            excl = (set(_ALL_TOOL_NAMES) - (set(_BOOT_TOOLS) & allowed)) if boot_req else set(_ALL_TOOL_NAMES)
+            sp = _build_casual_prompt(cfg, cwd, boot_req=boot_req, include_memory=include_mem)
+            return sp, excl
+        excl = _excluded_tools_for_cfg(
+            cfg,
+            model,
+            user_text=user_text,
+            history_tools=hist_tools,
+            is_boot_turn=boot_req or (is_first_turn and not has_live_both),
+            last_assistant_text=last_asst,
+        )
+        active_names = set(_ALL_TOOL_NAMES) - excl
+        sp = build_system_prompt(
+            cfg,
+            cwd,
+            include_memory=include_mem,
+            active_tool_names=active_names,
+            conversation_summary=sum_box.get("summary", ""),
+        )
+        if boot_req:
+            sp += (
+                "\nFIRST TURN REQUIREMENT: call `read_preferences()` and `read_memory()` once before replying "
+                "(skip any already called this turn).\n"
+            )
+        return sp, excl
+
+    system_prompt, turn_exclude = _build_turn_state(is_first_turn)
 
     if dialect == "cohere":
         if not cohere_messages:
             cohere_messages.append({"role": "system", "content": system_prompt})
         else:
-            cohere_messages[0] = {"role": "system", "content": base_system_prompt}
+            cohere_messages[0] = {"role": "system", "content": system_prompt}
         cohere_messages.append({"role": "user", "content": user_text})
     elif dialect == "gemini":
         gemini_contents.append({"role": "user", "parts": [{"text": user_text}]})
@@ -1472,18 +2260,44 @@ def run_ai_turn(
         if not oai_msgs:
             oai_msgs.append({"role": "system", "content": system_prompt})
         else:
-            oai_msgs[0] = {"role": "system", "content": base_system_prompt}
+            oai_msgs[0] = {"role": "system", "content": system_prompt}
         oai_msgs.append({"role": "user", "content": user_text})
 
     should_exit = False
     final_text = ""
-    thinking_enabled = (cfg.thinking_mode not in ("off", "hidden")) and cfg.show_thinking
+    # Cost-Efficient Mode disables reasoning tokens to cut costs further; OFF preserves user's thinking setting.
+    thinking_enabled = (not eco) and (cfg.thinking_mode not in ("off", "hidden")) and cfg.show_thinking
     exhausted_keys: set[str] = set()
+    turn_list_dir_calls = 0
+    turn_used_overview = False
 
     streamer = ThoughtStreamer(style)
     try:
         for _round in range(MAX_TOOL_ROUNDS):
-            _compact_history(cohere_messages, gemini_contents, oai_msgs)
+            _compact_history(
+                cohere_messages,
+                gemini_contents,
+                oai_msgs,
+                keep_recent=4 if eco else 6,
+                max_old_chars=160 if eco else 260,
+            )
+            new_sum, did_sum = summarize_old_turns(
+                cohere_messages,
+                gemini_contents,
+                oai_msgs,
+                max_msgs=8 if eco else 14,
+                max_chars=6000 if eco else 10000,
+                keep_recent=4 if eco else 6,
+                existing_summary=sum_box.get("summary", ""),
+            )
+            if did_sum:
+                sum_box["summary"] = new_sum
+            if _round > 0 or did_sum:
+                system_prompt, turn_exclude = _build_turn_state(False)
+                if dialect == "cohere":
+                    cohere_messages[0] = {"role": "system", "content": system_prompt}
+                elif dialect != "gemini":
+                    oai_msgs[0] = {"role": "system", "content": system_prompt}
             label = f"Thinking ({cfg.provider}/{model})..." if thinking_enabled else f"Working ({cfg.provider}/{model})..."
             t0 = time.monotonic()
             resp: AIResponse | None = None
@@ -1500,6 +2314,8 @@ def run_ai_turn(
                             oai_msgs,
                             http_post,
                             thinking_enabled,
+                            user_text=user_text,
+                            exclude_tools=turn_exclude,
                         )
                     else:
                         with Spinner(label, style=style):
@@ -1513,6 +2329,8 @@ def run_ai_turn(
                                 oai_msgs,
                                 http_post,
                                 thinking_enabled,
+                                user_text=user_text,
+                                exclude_tools=turn_exclude,
                             )
                 except (RateLimitError, QuotaExhaustedError):
                     if api_key:
@@ -1590,6 +2408,7 @@ def run_ai_turn(
                 oai_msgs.append(resp.raw_content)
 
             gemini_fn_responses: list[dict[str, Any]] = []
+            round_output_chars = 0
             for tc in resp.tool_calls:
                 preview = format_tool_call_preview(tc.name, tc.arguments)
                 if streamer.is_active():
@@ -1599,15 +2418,20 @@ def run_ai_turn(
                     with Spinner(f"Running {preview}", style=style):
                         result, end_flag = execute_tool(tc.name, tc.arguments, cfg)
                 status = style.bright_green("✓") if result.get("ok") else style.red("✗")
+                eff_name = str(tc.arguments.get("name", "")) if tc.name == "run_tool" else tc.name
+                if eff_name in ("folder_tree", "scan_directory", "discover_drives"):
+                    turn_used_overview = True
+                elif eff_name == "list_directory":
+                    turn_list_dir_calls += 1
                 with streamer.pause_for_output():
                     print(f"  {style.yellow('↳')} {style.yellow(preview)}  {status}")
-                    if tc.name in ("run_shell_command", "check_command_job", "wait_for_command") and (
+                    if eff_name in ("run_shell_command", "check_command_job", "wait_for_command") and (
                         "returncode" in result or result.get("background") or result.get("job_id")
                     ):
                         _render_terminal_card(result, style)
-                    elif tc.name == "search_tool" and result.get("ok"):
+                    elif eff_name == "search_tool" and result.get("ok"):
                         _render_search_card(result, style)
-                    elif tc.name == "inspect_site" and result.get("ok"):
+                    elif eff_name == "inspect_site" and result.get("ok"):
                         _render_site_card(result, style)
                     elif not result.get("ok") and result.get("error"):
                         print(f"      {style.dim(str(result['error'])[:160])}")
@@ -1618,24 +2442,32 @@ def run_ai_turn(
                         final_text = str(result["farewell"])
                         _render_ai_card(final_text, style, label="DYSFUNCTION AI · GOODBYE")
 
+                ai_result = _compact_tool_result(eff_name, result, cost_efficient=eco)
+                if eff_name == "list_directory" and turn_list_dir_calls >= 3 and not turn_used_overview and isinstance(ai_result, dict):
+                    ai_result = {
+                        **ai_result,
+                        "tip": "Save tokens: use folder_tree or scan_directory once instead of calling list_directory folder-by-folder.",
+                    }
+                compact_s = _compact_json(ai_result)
+                round_output_chars += len(compact_s)
                 if dialect == "cohere":
                     cohere_messages.append({
                         "role": "tool",
                         "tool_call_id": tc.call_id,
-                        "content": json.dumps(result),
+                        "content": compact_s,
                     })
                 elif dialect == "gemini":
                     gemini_fn_responses.append({
                         "functionResponse": {
                             "name": tc.name,
-                            "response": {"result": result},
+                            "response": {"result": ai_result},
                         }
                     })
                 else:
                     oai_msgs.append({
                         "role": "tool",
                         "tool_call_id": tc.call_id,
-                        "content": json.dumps(result),
+                        "content": compact_s,
                     })
 
             if dialect == "gemini" and gemini_fn_responses:
@@ -1643,6 +2475,11 @@ def run_ai_turn(
 
             if should_exit:
                 break
+
+            # Cost-Efficient Mode: cute ~20s coffee break between large tool-call rounds
+            if eco and (len(resp.tool_calls) >= 2 or round_output_chars >= 1500 or _round >= 2):
+                with streamer.pause_for_output():
+                    _coffee_break(20, style, sleep_fn=sleep_fn)
     finally:
         streamer.close()
 
@@ -1664,23 +2501,88 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
         cwd = Path.cwd().resolve()
 
     pname = provider_display_name(cfg.provider)
-    print(render_section_header(style, f"{__app_name__} AI · by SimplStudios", f"{pname}/{cfg.active_model()} · {format_permissions_summary(cfg.permissions)}"))
+    eco_badge = " · ECO ON" if cfg.cost_efficient_mode else ""
+    print(render_section_header(style, f"{__app_name__} AI · by SimplStudios", f"{pname}/{cfg.active_model()} · {format_permissions_summary(cfg.permissions)}{eco_badge}"))
     print(f"  {style.dim('Workspace:')} {cwd}  {style.dim('· reports → dysfunc-data/ · cmd: dysfunc')}")
     print(f"  {style.dim('Legend:')}    {style.bright_green('YOU')} · {style.magenta('THOUGHT')} · {style.yellow('TOOL')} · {style.bright_blue('WEB')} · {style.bright_cyan('DYSFUNCTION AI')}")
-    print(f"  {style.dim('Thinking:')}  {cfg.thinking_mode}  {style.dim('(/think compact | stream | expanded | off)')}")
-    print(f"  {style.dim('Commands:  /search · /inspect · /tavily · /cloudflare · /provider · /keys · /model · /end_convo · /exit')}\n")
+    print(f"  {style.dim('Thinking:')}  {cfg.thinking_mode}  {style.dim('(/think compact | stream | expanded | off · /cost on|off · Shift+Enter / Ctrl+J = newline)')}")
+    print(f"  {style.dim('Commands:  /history · /cost · /model · /provider · /keys · /permissions · /search · /end_convo · /exit')}\n")
 
     ensure_default_docs()
     cohere_messages: list[dict[str, Any]] = []
     gemini_contents: list[dict[str, Any]] = []
     openai_messages: list[dict[str, Any]] = []
     thought_history: list[dict[str, Any]] = []
+    summary_state: dict[str, str] = {"summary": ""}
+    session_id: str | None = None
+    session_created_at: str | None = None
 
     def _reset_histories() -> None:
+        nonlocal session_id, session_created_at
+        for lst in (cohere_messages, gemini_contents, openai_messages):
+            _SESSION_DOC_FPS.pop(id(lst), None)
         cohere_messages.clear()
         gemini_contents.clear()
         openai_messages.clear()
         thought_history.clear()
+        summary_state["summary"] = ""
+        session_id = None
+        session_created_at = None
+
+    def _persist_session() -> None:
+        nonlocal session_id, session_created_at
+        dialect = provider_dialect(cfg.provider)
+        has_turns = bool(
+            (dialect == "gemini" and gemini_contents)
+            or (dialect == "cohere" and len(cohere_messages) > 1)
+            or (dialect not in ("gemini", "cohere") and len(openai_messages) > 1)
+        )
+        if not has_turns:
+            return
+        try:
+            saved_id, _p = save_conversation(
+                session_id,
+                provider=cfg.provider,
+                dialect=dialect,
+                model=cfg.active_model(),
+                cwd=cwd,
+                cohere_messages=cohere_messages,
+                gemini_contents=gemini_contents,
+                openai_messages=openai_messages,
+                thought_history=thought_history,
+                summary=summary_state.get("summary", ""),
+                created_at=session_created_at,
+            )
+            session_id = saved_id
+            if not session_created_at:
+                from datetime import datetime as _dt
+
+                session_created_at = _dt.now().isoformat(timespec="seconds")
+        except OSError:
+            pass
+
+    def _resume_record(rec: dict[str, Any]) -> None:
+        nonlocal cwd, session_id, session_created_at
+        _reset_histories()
+        if isinstance(rec.get("cohere_messages"), list):
+            cohere_messages.extend(rec["cohere_messages"])
+        if isinstance(rec.get("gemini_contents"), list):
+            gemini_contents.extend(rec["gemini_contents"])
+        if isinstance(rec.get("openai_messages"), list):
+            openai_messages.extend(rec["openai_messages"])
+        if isinstance(rec.get("thought_history"), list):
+            thought_history.extend(rec["thought_history"])
+        summary_state["summary"] = str(rec.get("summary") or "")
+        session_id = str(rec.get("id") or "") or None
+        session_created_at = str(rec.get("created_at") or "") or None
+        rec_cwd = str(rec.get("cwd") or "").strip()
+        if rec_cwd and Path(rec_cwd).is_dir():
+            cwd = Path(rec_cwd).resolve()
+        rec_turns = int(rec.get("turn_count") or 0)
+        print(
+            f"  {style.bright_green('✓')} Resumed '{rec.get('title', session_id)}' "
+            f"{style.dim(f'({rec_turns} turn(s) · cwd={cwd})')}\n"
+        )
 
     def _handle_prompt(text: str) -> bool:
         nonlocal cfg
@@ -1694,7 +2596,9 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                 style,
                 thought_history=thought_history,
                 openai_messages=openai_messages,
+                summary_state=summary_state,
             )
+            _persist_session()
             return end_chat
         except (QuotaExhaustedError, RateLimitError, ProviderError) as exc:
             _render_error_card(exc, style)
@@ -1715,7 +2619,7 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
     while True:
         try:
             print(_render_label_rule(style, "YOU", style.bright_green))
-            user_input = input(f"  {style.bright_green('│')}  ").strip()
+            user_input = _read_chat_input(style)
             print(_render_bottom_rule(style, style.green))
         except (EOFError, KeyboardInterrupt):
             print(f"\n  {style.dim('Session ended safely.')}")
@@ -1723,7 +2627,7 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
         if not user_input:
             continue
 
-        if user_input.startswith("/"):
+        if user_input.startswith("/") and not _is_real_path_prefix(user_input):
             parts = user_input.split(maxsplit=1)
             cmd = parts[0].lower()
             arg = parts[1].strip() if len(parts) > 1 else ""
@@ -1777,6 +2681,8 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                     f"    /cloudflare    Set Cloudflare Account ID, scoped API Token & AI Gateway ID (/cf alias)\n"
                     f"    /keys          Manage API key ring & automatic rotation\n"
                     f"    /model         Fetch & select a live model (newest first, searchable)\n"
+                    f"    /cost [on|off] Toggle Cost-Efficient Mode (coffee breaks + leaner caps; /eco)\n"
+                    f"    /history       Browse, view JSON, delete, or resume saved chats (/hist, /resume)\n"
                     f"    /think [mode]  Toggle thoughts or set: compact | stream | expanded | off\n"
                     f"    /memory [text] View or append to persistent MEMORY.md\n"
                     f"    /prefs [text]  View or append to PREFERENCES.md\n"
@@ -1921,10 +2827,104 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                     _reset_histories()
                     print(f"  {style.dim('Started a clean turn history for the new provider format.')}\n")
                 continue
+            if cmd in ("/cost", "/eco"):
+                low_a = arg.lower()
+                if low_a in ("on", "true", "1", "yes"):
+                    cfg.cost_efficient_mode = True
+                elif low_a in ("off", "false", "0", "no"):
+                    cfg.cost_efficient_mode = False
+                elif not low_a:
+                    cfg.cost_efficient_mode = not cfg.cost_efficient_mode
+                else:
+                    print(f"  {style.yellow('!')} Usage: /cost [on|off] (current: {'ON' if cfg.cost_efficient_mode else 'OFF'})\n")
+                    continue
+                save_config(cfg)
+                if cfg.cost_efficient_mode:
+                    print(f"  {style.bright_green('✓')} Cost-Efficient Mode: ON — cute ~20s coffee breaks on large tool rounds & leaner caps.\n")
+                else:
+                    print(f"  {style.bright_green('✓')} Cost-Efficient Mode: OFF — full power, zero stripping or waits.\n")
+                continue
+            if cmd in ("/history", "/hist", "/chats", "/resume"):
+                hparts = arg.split(maxsplit=1) if arg else []
+                sub = hparts[0].lower() if hparts else ""
+                sub_arg = hparts[1].strip() if len(hparts) > 1 else ""
+                if sub in ("json", "view", "show"):
+                    target = sub_arg
+                    if not target:
+                        items = list_conversations(limit=1)
+                        if not items:
+                            print(f"  {style.dim('No saved conversations yet.')}\n")
+                            continue
+                        target = items[0]["id"]
+                    rec, rpath = load_conversation(target)
+                    if rec is None or rpath is None:
+                        print(f"  {style.red('!')} Conversation not found: {target}\n")
+                    else:
+                        print(render_section_header(style, "Conversation JSON", str(rpath)))
+                        print(rpath.read_text(encoding="utf-8"))
+                        print("")
+                    continue
+                if sub in ("delete", "del", "rm"):
+                    if not sub_arg:
+                        print(f"  {style.yellow('!')} Usage: /history delete <#|id>\n")
+                    else:
+                        ok, msg = delete_conversation(sub_arg)
+                        print(f"  {style.bright_green('✓') if ok else style.red('!')} {msg}\n")
+                    continue
+                if sub == "resume" and sub_arg:
+                    rec, _p = load_conversation(sub_arg)
+                    if rec is None:
+                        print(f"  {style.red('!')} Conversation not found: {sub_arg}\n")
+                    else:
+                        _resume_record(rec)
+                    continue
+                if cmd == "/resume" and arg:
+                    rec, _p = load_conversation(arg)
+                    if rec is None:
+                        print(f"  {style.red('!')} Conversation not found: {arg}\n")
+                    else:
+                        _resume_record(rec)
+                    continue
+                items = list_conversations(limit=20)
+                if not items:
+                    print(f"  {style.dim(f'No saved conversations yet (stored in {get_history_dir()}).')}\n")
+                    continue
+                if sub == "list" or not sys.stdin.isatty():
+                    print(render_section_header(style, "Saved Conversations", str(get_history_dir())))
+                    for idx, it in enumerate(items, 1):
+                        ts = (it.get("updated_at") or "").replace("T", " ")[:16]
+                        tc = it["turn_count"]
+                        sid = it["id"]
+                        print(f"  {style.cyan(f'{idx:>2}.')} {it['title']}  {style.dim(f'[{ts} · {tc}t · {sid}]')}")
+                    print(f"\n  {style.dim('Tip: /history resume <#|id> · /history json <#|id> · /history delete <#|id>')}\n")
+                    continue
+                menu_items = [
+                    MenuItem(
+                        it["id"],
+                        it["title"],
+                        detail=f"{(it.get('updated_at') or '').replace('T', ' ')[:16]} · {it['turn_count']}t · {it['provider']}/{it['model'] or '?'}",
+                        badge=f"#{idx}",
+                    )
+                    for idx, it in enumerate(items, 1)
+                ]
+                menu_items.append(MenuItem("__cancel__", "Cancel", badge="BACK"))
+                picked = select_menu("Resume a saved conversation:", menu_items, style)
+                if picked and picked.key != "__cancel__":
+                    rec, _p = load_conversation(picked.key)
+                    if rec is not None:
+                        _resume_record(rec)
+                continue
             if cmd == "/clear":
                 _reset_histories()
                 print(f"  {style.dim('Conversation context & thought history cleared.')}\n")
                 continue
+            # Never send unknown /commands to the AI!
+            hint = _suggest_slash_command(cmd)
+            if hint:
+                print(f"  {style.yellow('!')} Unknown command '{cmd}'. Did you mean '{hint}'? {style.dim('(Type /help — not sent to AI.)')}\n")
+            else:
+                print(f"  {style.yellow('!')} Unknown command '{cmd}'. {style.dim('(Type /help — not sent to AI.)')}\n")
+            continue
 
         if _handle_prompt(user_input):
             return 0

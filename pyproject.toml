@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dysfunction"
-version = "3.7.9"
+version = "3.9.9"
 description = "DysFunction — Organize your digital life. Free, open-source file organizer by SimplStudios."
 readme = "README.md"
 license = { text = "MIT" }

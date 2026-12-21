@@ -84,18 +84,18 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="discover_drives",
         permission="open",
-        description="List mounted removable drives (USB, SD, MP3 players, MTP phones) and common user directories.",
+        description="List mounted removable drives and common user dirs.",
         parameters={"type": "object", "properties": {}, "required": []},
     ),
     ToolSpec(
         name="list_directory",
         permission="open",
-        description="List immediate files and subdirectories inside a directory with sizes and modified dates.",
+        description="List dir entries.",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Directory path to open."},
-                "include_hidden": {"type": "boolean", "description": "Include dotfiles."},
+                "path": {"type": "string"},
+                "include_hidden": {"type": "boolean"},
             },
             "required": ["path"],
         },
@@ -103,26 +103,26 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="scan_directory",
         permission="open",
-        description="Fast metadata index of a directory tree (profile, counts, total bytes, category summary).",
+        description="Index dir stats and categories.",
         parameters={
             "type": "object",
-            "properties": {"path": {"type": "string", "description": "Directory path to index."}},
+            "properties": {"path": {"type": "string"}},
             "required": ["path"],
         },
     ),
     ToolSpec(
         name="find_files",
         permission="open",
-        description="Search files by glob pattern, extension, size threshold, age, empty flag, or category.",
+        description="Find files (glob/ext/size/age/empty/category).",
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "pattern": {"type": "string", "description": "Glob pattern like '*.mp3' or 'IMG_*'."},
-                "ext": {"type": "string", "description": "Comma-separated extensions like '.log,.tmp'."},
-                "larger": {"type": "string", "description": "Min size like '10M', '500K'."},
-                "smaller": {"type": "string", "description": "Max size like '1M', '0B'."},
-                "older": {"type": "string", "description": "Min age like '30d', '12h'."},
+                "pattern": {"type": "string"},
+                "ext": {"type": "string"},
+                "larger": {"type": "string"},
+                "smaller": {"type": "string"},
+                "older": {"type": "string"},
                 "empty_only": {"type": "boolean"},
                 "category": {"type": "string"},
             },
@@ -132,12 +132,12 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="disk_stats",
         permission="open",
-        description="Return disk usage category breakdown and top largest files in a directory.",
+        description="Category usage and largest files.",
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "top": {"type": "integer", "description": "Number of largest files to list (default 8)."},
+                "top": {"type": "integer"},
             },
             "required": ["path"],
         },
@@ -145,7 +145,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="music_audit",
         permission="open",
-        description="Inspect numeric sequence prefixes (like '001 - Mood fr.mp3'), pad widths, gaps, collisions, and mixed numbered/unnumbered files.",
+        description="Audit track numbering/gaps/collisions.",
         parameters={
             "type": "object",
             "properties": {
@@ -158,14 +158,14 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="folder_tree",
         permission="open",
-        description="Render a clean bounded ASCII directory tree (great for exploring projects & folders fast).",
+        description="ASCII dir tree.",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Root directory to map."},
-                "max_depth": {"type": "integer", "description": "Max folder depth (default 3, max 6)."},
-                "include_hidden": {"type": "boolean", "description": "Include dotfiles (default false)."},
-                "max_entries": {"type": "integer", "description": "Max items to render (default 150)."},
+                "path": {"type": "string"},
+                "max_depth": {"type": "integer"},
+                "include_hidden": {"type": "boolean"},
+                "max_entries": {"type": "integer"},
             },
             "required": ["path"],
         },
@@ -173,13 +173,13 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="compare_folders",
         permission="open",
-        description="Compare two folders side-by-side: items only in A, only in B, or with different file sizes.",
+        description="Diff two folders (only A, only B, size mismatches).",
         parameters={
             "type": "object",
             "properties": {
-                "path_a": {"type": "string", "description": "First folder path."},
-                "path_b": {"type": "string", "description": "Second folder path."},
-                "recursive": {"type": "boolean", "description": "Compare subdirectories recursively (default true)."},
+                "path_a": {"type": "string"},
+                "path_b": {"type": "string"},
+                "recursive": {"type": "boolean"},
             },
             "required": ["path_a", "path_b"],
         },
@@ -187,12 +187,12 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="symlink_info",
         permission="open",
-        description="List symbolic links inside a directory tree and detect broken/dangling symlinks.",
+        description="List symlinks and detect broken ones.",
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "broken_only": {"type": "boolean", "description": "Only return dangling/broken symlinks."},
+                "broken_only": {"type": "boolean"},
             },
             "required": ["path"],
         },
@@ -200,12 +200,10 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="system_snapshot",
         permission="open",
-        description="Read-only Linux/host snapshot (OS, kernel, arch, CPU cores, Python version, and disk space for a path).",
+        description="Host OS, kernel, arch, CPU, Python, disk space.",
         parameters={
             "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Optional path to measure disk free/used space (defaults to home)."},
-            },
+            "properties": {"path": {"type": "string"}},
             "required": [],
         },
     ),
@@ -213,7 +211,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="read_file",
         permission="read",
-        description="Read text content from a file (with optional start_line/max_lines). Blocks critical system paths unless Admin is enabled.",
+        description="Read text file.",
         parameters={
             "type": "object",
             "properties": {
@@ -227,7 +225,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="search_text",
         permission="read",
-        description="Search for a substring inside text files within a directory.",
+        description="Substring search across dir.",
         parameters={
             "type": "object",
             "properties": {
@@ -241,7 +239,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="file_info",
         permission="read",
-        description="Inspect inode, mode/permissions, size, mtime, magic-byte signature, SHA-256 digest, and ID3 tags.",
+        description="Inode, mode, size, mtime, magic, SHA-256, ID3 tags.",
         parameters={
             "type": "object",
             "properties": {"path": {"type": "string"}},
@@ -251,7 +249,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="find_duplicates",
         permission="read",
-        description="Detect duplicate files (same-folder by default, optional cross_folder or SHA-256 content hash).",
+        description="Find duplicate files (optional cross_folder/content_hash).",
         parameters={
             "type": "object",
             "properties": {
@@ -265,7 +263,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="check_integrity",
         permission="read",
-        description="Check files for 0-byte empties, dangling symlinks, and corrupted magic headers.",
+        description="Find 0-byte files, broken symlinks, bad headers.",
         parameters={
             "type": "object",
             "properties": {"path": {"type": "string"}},
@@ -275,7 +273,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="inspect_trash",
         permission="read",
-        description="List files currently stored inside .dysfunc_trash quarantine for a directory.",
+        description="List files in .dysfunc_trash.",
         parameters={
             "type": "object",
             "properties": {"path": {"type": "string"}},
@@ -285,13 +283,13 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="diff_files",
         permission="read",
-        description="Show a unified diff between two text files so changes can be reviewed before editing or replacing.",
+        description="Unified diff of two files.",
         parameters={
             "type": "object",
             "properties": {
                 "path_a": {"type": "string"},
                 "path_b": {"type": "string"},
-                "context_lines": {"type": "integer", "description": "Context lines around changes (default 3)."},
+                "context_lines": {"type": "integer"},
             },
             "required": ["path_a", "path_b"],
         },
@@ -300,19 +298,16 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="write_file",
         permission="write",
-        description=(
-            "Create or overwrite ANY file type directly in a folder (code, config, HTML, SVG, JSON, shell scripts, "
-            "or binary files via content_base64). Records Undo/Redo receipt with previous & current file size."
-        ),
+        description="Write file (text or base64; Undo).",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Target file path (relative to default workspace if not absolute)."},
-                "content": {"type": "string", "description": "UTF-8 text content."},
-                "content_base64": {"type": "string", "description": "Base64-encoded bytes for binary file creation."},
-                "executable": {"type": "boolean", "description": "If true, chmod +x after writing (great for scripts)."},
-                "overwrite": {"type": "boolean", "description": "Allow overwriting an existing file (default true)."},
-                "receipt_root": {"type": "string", "description": "Optional directory where .dysfunc-undo.json is stored."},
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+                "content_base64": {"type": "string"},
+                "executable": {"type": "boolean"},
+                "overwrite": {"type": "boolean"},
+                "receipt_root": {"type": "string"},
             },
             "required": ["path"],
         },
@@ -320,7 +315,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="create_directory",
         permission="write",
-        description="Create a folder (including nested parent directories) and record it in the Undo/Redo receipt.",
+        description="Create directory (with parents; Undo receipt).",
         parameters={
             "type": "object",
             "properties": {
@@ -333,17 +328,17 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="batch_create_files",
         permission="write",
-        description="Create multiple files of any type inside a base folder in one single Undo/Redo receipt.",
+        description="Create multiple files under root in one Undo receipt.",
         parameters={
             "type": "object",
             "properties": {
-                "root": {"type": "string", "description": "Base folder to create files inside."},
+                "root": {"type": "string"},
                 "files": {
                     "type": "array",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "path": {"type": "string", "description": "Relative path inside root (or absolute)."},
+                            "path": {"type": "string"},
                             "content": {"type": "string"},
                             "content_base64": {"type": "string"},
                             "executable": {"type": "boolean"},
@@ -358,7 +353,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="edit_file",
         permission="write",
-        description="Replace an exact substring inside a text file and save an Undo/Redo snapshot with before/after file sizes.",
+        description="Replace exact text (Undo).",
         parameters={
             "type": "object",
             "properties": {
@@ -373,12 +368,12 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="patch_file",
         permission="write",
-        description="Append text, replace multiple text chunks, or replace a 1-indexed line range with full Undo/Redo receipt.",
+        description="Append/multi-replace/line-range edit (Undo).",
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "append": {"type": "string", "description": "Text to append to the end of the file."},
+                "append": {"type": "string"},
                 "replacements": {
                     "type": "array",
                     "items": {
@@ -390,9 +385,9 @@ TOOL_SPECS: list[ToolSpec] = [
                         "required": ["old_text", "new_text"],
                     },
                 },
-                "start_line": {"type": "integer", "description": "1-indexed start line for range replacement."},
-                "end_line": {"type": "integer", "description": "1-indexed inclusive end line for range replacement."},
-                "replacement_text": {"type": "string", "description": "Text to put in place of start_line..end_line."},
+                "start_line": {"type": "integer"},
+                "end_line": {"type": "integer"},
+                "replacement_text": {"type": "string"},
                 "receipt_root": {"type": "string"},
             },
             "required": ["path"],
@@ -401,17 +396,14 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="edit_metadata",
         permission="write",
-        description=(
-            "Edit file metadata: modified/accessed timestamps (ISO date or epoch), POSIX octal mode (e.g. '0755'), "
-            "and MP3 ID3v2.3 tags (title, artist, album, track, year, genre). Records Undo/Redo receipt & sizes."
-        ),
+        description="Edit mtime/atime, mode, or ID3 tags (Undo).",
         parameters={
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "mtime": {"type": "string", "description": "ISO timestamp like '2025-06-01T14:30:00' or epoch seconds."},
-                "atime": {"type": "string", "description": "ISO timestamp or epoch seconds."},
-                "mode": {"type": "string", "description": "Octal POSIX permissions like '0644' or '755'."},
+                "mtime": {"type": "string"},
+                "atime": {"type": "string"},
+                "mode": {"type": "string"},
                 "id3": {
                     "type": "object",
                     "properties": {
@@ -431,13 +423,13 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="delete_files",
         permission="write",
-        description="Quarantine (default) or permanently delete one or more files. Saves an undo manifest when quarantined.",
+        description="Quarantine or delete files.",
         parameters={
             "type": "object",
             "properties": {
-                "paths": {"type": "array", "items": {"type": "string"}, "description": "File paths to remove."},
-                "root": {"type": "string", "description": "Base directory for .dysfunc_trash & undo manifest."},
-                "permanent": {"type": "boolean", "description": "If true, permanently unlink instead of quarantining."},
+                "paths": {"type": "array", "items": {"type": "string"}},
+                "root": {"type": "string"},
+                "permanent": {"type": "boolean"},
             },
             "required": ["paths"],
         },
@@ -445,7 +437,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="organize_files",
         permission="write",
-        description="Organize files/dirs using DysFunc strategies: smart sequence (preserves '001' width!), id3 music order, type, date, or alpha.",
+        description="Sort/number files (number keeps '001' width, music, type, date, alpha).",
         parameters={
             "type": "object",
             "properties": {
@@ -463,7 +455,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="sanitize_names",
         permission="write",
-        description="Run FAT32 / MP3-player Rename Doctor to fix %20, illegal characters, and double extensions.",
+        description="Fix %20, illegal chars, double extensions (FAT32-safe).",
         parameters={
             "type": "object",
             "properties": {
@@ -476,7 +468,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="prune_empty_dirs",
         permission="write",
-        description="Remove empty subdirectories bottom-up (never removes the root directory).",
+        description="Remove empty subdirs bottom-up (keeps root).",
         parameters={
             "type": "object",
             "properties": {
@@ -489,7 +481,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="create_playlist",
         permission="write",
-        description="Generate ordered relative playlist.m3u files for audio directories with 2+ songs.",
+        description="Build relative playlist.m3u for audio dirs (2+ tracks).",
         parameters={
             "type": "object",
             "properties": {"path": {"type": "string"}},
@@ -499,19 +491,16 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="move_or_copy",
         permission="write",
-        description=(
-            "Move or copy files, downloads, folders, or glob patterns (e.g. 'Downloads/*.zip', '~/Downloads/file.pdf') "
-            "safely with collision handling ('skip', 'rename', or 'overwrite') and Undo/Redo receipt tracking."
-        ),
+        description="Move/copy files or globs (Undo).",
         parameters={
             "type": "object",
             "properties": {
-                "src": {"type": "string", "description": "Single source file, folder, or glob pattern (shorthand like 'Downloads' works)."},
-                "sources": {"type": "array", "items": {"type": "string"}, "description": "Optional list of source files, folders, or globs for batch move/copy."},
-                "dst": {"type": "string", "description": "Destination file or folder path (missing parent folders are created automatically)."},
-                "mode": {"type": "string", "enum": ["move", "copy"], "description": "Default 'move'."},
-                "conflict": {"type": "string", "enum": ["skip", "rename", "overwrite"], "description": "Collision policy (default 'skip'; 'rename' appends (1), (2), ...)."},
-                "overwrite": {"type": "boolean", "description": "Legacy shorthand for conflict='overwrite' (default false)."},
+                "src": {"type": "string"},
+                "sources": {"type": "array", "items": {"type": "string"}},
+                "dst": {"type": "string"},
+                "mode": {"type": "string", "enum": ["move", "copy"]},
+                "conflict": {"type": "string", "enum": ["skip", "rename", "overwrite"]},
+                "overwrite": {"type": "boolean"},
                 "receipt_root": {"type": "string"},
             },
             "required": ["dst"],
@@ -520,12 +509,12 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="archive_files",
         permission="write",
-        description="Create a .zip or .tar.gz archive from one or more files/folders cleanly and record Undo receipt.",
+        description="Pack files/dirs into .zip/.tar.gz (Undo receipt).",
         parameters={
             "type": "object",
             "properties": {
-                "sources": {"type": "array", "items": {"type": "string"}, "description": "Files or folders to pack."},
-                "output_path": {"type": "string", "description": "Destination archive (.zip, .tar.gz, or .tgz)."},
+                "sources": {"type": "array", "items": {"type": "string"}},
+                "output_path": {"type": "string"},
                 "overwrite": {"type": "boolean"},
             },
             "required": ["sources", "output_path"],
@@ -534,13 +523,13 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="extract_archive",
         permission="write",
-        description="Safely extract a .zip or .tar.gz archive into a folder with strict zip-slip/path-traversal protection.",
+        description="Extract .zip/.tar.gz safely (zip-slip protected).",
         parameters={
             "type": "object",
             "properties": {
                 "archive_path": {"type": "string"},
                 "dest_dir": {"type": "string"},
-                "dry_run": {"type": "boolean", "description": "List contents without extracting."},
+                "dry_run": {"type": "boolean"},
             },
             "required": ["archive_path", "dest_dir"],
         },
@@ -548,17 +537,17 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="replace_in_files",
         permission="write",
-        description="Bulk find-and-replace text across matching files in a folder with dry_run and full Undo/Redo byte snapshots.",
+        description="Bulk find/replace (Undo).",
         parameters={
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Folder to scan."},
+                "path": {"type": "string"},
                 "old_text": {"type": "string"},
                 "new_text": {"type": "string"},
-                "pattern": {"type": "string", "description": "Optional glob pattern like '*.py' or '*.md'."},
-                "ext": {"type": "string", "description": "Optional comma-separated extensions like '.py,.txt'."},
-                "dry_run": {"type": "boolean", "description": "Preview matching files/counts without editing."},
-                "max_files": {"type": "integer", "description": "Safety limit (default 50)."},
+                "pattern": {"type": "string"},
+                "ext": {"type": "string"},
+                "dry_run": {"type": "boolean"},
+                "max_files": {"type": "integer"},
             },
             "required": ["path", "old_text", "new_text"],
         },
@@ -566,10 +555,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="restore_undo",
         permission="write",
-        description=(
-            "LIFO rollback of the last DysFunc run using .dysfunc-undo.json (and writes .dysfunc-redo.json). "
-            "Reports previous & current file sizes. Cannot roll back Linux system files (use Timeshift)."
-        ),
+        description="Roll back last run via .dysfunc-undo.json (writes redo receipt).",
         parameters={
             "type": "object",
             "properties": {
@@ -582,7 +568,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="redo_last_undo",
         permission="write",
-        description="Re-apply actions from .dysfunc-redo.json after an undo (restores .dysfunc-undo.json).",
+        description="Re-apply .dysfunc-redo.json after undo.",
         parameters={
             "type": "object",
             "properties": {
@@ -595,7 +581,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="inspect_receipt",
         permission="read",
-        description="Inspect .dysfunc-undo.json or .dysfunc-redo.json receipt showing actions and previous/current file sizes.",
+        description="View .dysfunc-undo.json or .dysfunc-redo.json receipt.",
         parameters={
             "type": "object",
             "properties": {
@@ -608,7 +594,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="configure_default_folders",
         permission="none",
-        description="View, set the default coding workspace, or add/remove saved default folders in DysFunc config.",
+        description="Get/set default workspace or saved folders.",
         parameters={
             "type": "object",
             "properties": {
@@ -621,22 +607,19 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="list_skills",
         permission="none",
-        description="List built-in and custom DysFunc AI agent skills available in this session.",
+        description="List available agent skills and guidance.",
         parameters={"type": "object", "properties": {}, "required": []},
     ),
     ToolSpec(
         name="check_permissions",
         permission="none",
-        description=(
-            "Return the AI's exact LIVE permissions right now (Open, Read, Write, Admin). "
-            "Always call this when the user asks what permissions you have or says they just toggled them."
-        ),
+        description="Live permission states.",
         parameters={"type": "object", "properties": {}, "required": []},
     ),
     ToolSpec(
         name="read_memory",
         permission="none",
-        description="Read your project file `MEMORY.md` (global or workspace-local `.dysfunc/MEMORY.md`).",
+        description="Read MEMORY.md.",
         parameters={
             "type": "object",
             "properties": {
@@ -649,7 +632,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="update_memory",
         permission="none",
-        description="Append or replace your project file `MEMORY.md` with important facts (OS, projects, user context) to remember across sessions.",
+        description="Write MEMORY.md.",
         parameters={
             "type": "object",
             "properties": {
@@ -664,13 +647,13 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="read_preferences",
         permission="none",
-        description="Read your project file `PREFERENCES.md` (tone, humor, formatting, and workflow style preferences).",
+        description="Read PREFERENCES.md.",
         parameters={"type": "object", "properties": {}, "required": []},
     ),
     ToolSpec(
         name="update_preferences",
         permission="none",
-        description="Append or replace your project file `PREFERENCES.md` when the user asks to change your tone, humor, formatting, or default habits.",
+        description="Write PREFERENCES.md.",
         parameters={
             "type": "object",
             "properties": {
@@ -683,22 +666,17 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="read_docs",
         permission="none",
-        description=(
-            "Read DysFunction's project files & docs (`tutorial`, `changelog`, `readme`, `ai_guide`, or `custom_providers`). "
-            "Use this whenever you need exact CLI commands (`dysfunc go`, etc.), release notes, module internals, or setup steps. "
-            "Legal/disclaimer documents are intentionally excluded from AI context."
-        ),
+        description="Read project docs.",
         parameters={
             "type": "object",
             "properties": {
                 "doc": {
                     "type": "string",
                     "enum": ["tutorial", "changelog", "readme", "ai_guide", "custom_providers", "list"],
-                    "description": "Which project file to read (default 'tutorial'). Use 'list' to see available docs.",
                 },
-                "query": {"type": "string", "description": "Optional keyword to search matching sections/lines."},
-                "start_line": {"type": "integer", "description": "1-indexed start line (default 1)."},
-                "max_lines": {"type": "integer", "description": "Max lines to return (default 160, max 400)."},
+                "query": {"type": "string"},
+                "start_line": {"type": "integer"},
+                "max_lines": {"type": "integer"},
             },
             "required": [],
         },
@@ -707,18 +685,15 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="search_tool",
         permission="none",
-        description=(
-            "Default web search tool (powered by Tavily API; requires user's Tavily key). "
-            "Returns a direct answer summary plus cleanly organized ranked results (title, domain, URL, snippet)."
-        ),
+        description="Tavily web search.",
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Search query."},
-                "search_depth": {"type": "string", "enum": ["basic", "advanced"], "description": "Default 'basic'."},
-                "max_results": {"type": "integer", "description": "1-12 results (default 6)."},
-                "topic": {"type": "string", "enum": ["general", "news"], "description": "Default 'general'."},
-                "include_answer": {"type": "boolean", "description": "Include concise answer summary (default true)."},
+                "query": {"type": "string"},
+                "search_depth": {"type": "string", "enum": ["basic", "advanced"]},
+                "max_results": {"type": "integer"},
+                "topic": {"type": "string", "enum": ["general", "news"]},
+                "include_answer": {"type": "boolean"},
                 "include_domains": {"type": "array", "items": {"type": "string"}},
                 "exclude_domains": {"type": "array", "items": {"type": "string"}},
             },
@@ -728,16 +703,13 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="inspect_site",
         permission="none",
-        description=(
-            "Fetch and read clean readable text from a specific URL/webpage. "
-            "Uses Tavily extract when configured and falls back smoothly to direct HTML text extraction."
-        ),
+        description="Read text from URL.",
         parameters={
             "type": "object",
             "properties": {
-                "url": {"type": "string", "description": "Website URL to inspect."},
-                "extract_depth": {"type": "string", "enum": ["basic", "advanced"], "description": "Default 'basic'."},
-                "max_chars": {"type": "integer", "description": "Max characters to return (default 8000, max 24000)."},
+                "url": {"type": "string"},
+                "extract_depth": {"type": "string", "enum": ["basic", "advanced"]},
+                "max_chars": {"type": "integer"},
             },
             "required": ["url"],
         },
@@ -746,30 +718,25 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="run_shell_command",
         permission="admin",
-        description=(
-            "ADMIN: run any terminal command like a virtual computer (supports Linux, macOS, Windows). "
-            "Long commands (downloads/installs/builds) automatically stay running in the background and return a job_id "
-            "instead of timing out — watch them with check_command_job/wait_for_command. "
-            "On Linux/macOS TTYs, `sudo` password prompts are typed directly by the user without stopping or restarting the AI."
-        ),
+        description="ADMIN: run shell cmd (bg job_id; sudo auto).",
         parameters={
             "type": "object",
             "properties": {
-                "command": {"type": "string", "description": "Shell command to execute."},
-                "cwd": {"type": "string", "description": "Working directory."},
-                "watch_timeout": {"type": "number", "description": "Seconds to wait before returning live background job_id (default 15)."},
-                "background": {"type": "boolean", "description": "Return immediately as a background job (default false)."},
-                "timeout": {"type": "integer", "description": "Optional alias for watch_timeout (or hard kill limit when hard_timeout=true)."},
-                "hard_timeout": {"type": "boolean", "description": "Kill command instead of keeping it in background if timeout elapses (default false)."},
-                "env": {"type": "object", "description": "Extra environment variables."},
-                "stdin_text": {"type": "string", "description": "Optional text piped to stdin."},
-                "max_output_chars": {"type": "integer", "description": "Max characters per stream (default 12000)."},
+                "command": {"type": "string"},
+                "cwd": {"type": "string"},
+                "watch_timeout": {"type": "number"},
+                "background": {"type": "boolean"},
+                "timeout": {"type": "integer"},
+                "hard_timeout": {"type": "boolean"},
+                "env": {"type": "object"},
+                "stdin_text": {"type": "string"},
+                "max_output_chars": {"type": "integer"},
                 "head_lines": {"type": "integer"},
                 "tail_lines": {"type": "integer"},
-                "grep": {"type": "string", "description": "Case-insensitive regex/substring filter."},
-                "strip_ansi": {"type": "boolean", "description": "Default true."},
-                "merge_stderr": {"type": "boolean", "description": "Default false."},
-                "save_output_to": {"type": "string", "description": "Optional filename saved inside dysfunc-data/."},
+                "grep": {"type": "string"},
+                "strip_ansi": {"type": "boolean"},
+                "merge_stderr": {"type": "boolean"},
+                "save_output_to": {"type": "string"},
             },
             "required": ["command"],
         },
@@ -777,12 +744,12 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="check_command_job",
         permission="admin",
-        description="ADMIN: inspect status, exit code, elapsed time, and live output/errors of a background command job (omit job_id to list all jobs).",
+        description="ADMIN: check/list bg jobs.",
         parameters={
             "type": "object",
             "properties": {
-                "job_id": {"type": "string", "description": "Job ID returned by run_shell_command (optional)."},
-                "tail_lines": {"type": "integer", "description": "Default 40."},
+                "job_id": {"type": "string"},
+                "tail_lines": {"type": "integer"},
                 "grep": {"type": "string"},
                 "max_output_chars": {"type": "integer"},
             },
@@ -792,13 +759,13 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="wait_for_command",
         permission="admin",
-        description="ADMIN: wait up to wait_seconds for a background command job to finish so you can keep going or celebrate completion.",
+        description="ADMIN: wait for bg job.",
         parameters={
             "type": "object",
             "properties": {
                 "job_id": {"type": "string"},
-                "wait_seconds": {"type": "number", "description": "Default 25, max 120."},
-                "tail_lines": {"type": "integer", "description": "Default 40."},
+                "wait_seconds": {"type": "number"},
+                "tail_lines": {"type": "integer"},
                 "grep": {"type": "string"},
             },
             "required": ["job_id"],
@@ -807,7 +774,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="stop_command_job",
         permission="admin",
-        description="ADMIN: stop a stuck background command job cleanly.",
+        description="ADMIN: stop bg job.",
         parameters={
             "type": "object",
             "properties": {"job_id": {"type": "string"}},
@@ -817,26 +784,36 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="view_recycle_bin",
         permission="admin",
-        description=(
-            "ADMIN: inspect the OS Recycle Bin / Trash (Linux ~/.local/share/Trash + .trashinfo, macOS ~/.Trash, Windows $Recycle.Bin) "
-            "plus workspace .dysfunc_trash."
-        ),
+        description="ADMIN: view OS Trash + .dysfunc_trash.",
         parameters={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Optional filter matching name or original path."},
+                "query": {"type": "string"},
                 "sort_by": {"type": "string", "enum": ["date_desc", "date_asc", "size_desc", "name"]},
-                "limit": {"type": "integer", "description": "Default 60, max 250."},
-                "extra_path": {"type": "string", "description": "Optional Trash folder or drive root."},
+                "limit": {"type": "integer"},
+                "extra_path": {"type": "string"},
             },
             "required": [],
         },
     ),
-    # ── Conversation lifecycle helper ─────────────────────────────────────────
+    # ── On-demand tool bridge + conversation lifecycle helper ────────────────
+    ToolSpec(
+        name="run_tool",
+        permission="none",
+        description="Call any listed tool.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "args": {"type": "object"},
+            },
+            "required": ["name"],
+        },
+    ),
     ToolSpec(
         name="end_conversation",
         permission="none",
-        description="Call ONLY after asking the user to confirm they want to end the chat and receiving their confirmation.",
+        description="End chat after user confirms.",
         parameters={
             "type": "object",
             "properties": {"farewell": {"type": "string"}},
@@ -862,8 +839,8 @@ def _perm_denied(perm: str, tool_name: str) -> dict[str, Any]:
     return {
         "ok": False,
         "error": (
-            f"Permission denied: '{tool_name}' requires [{label}] permission, which is currently OFF "
-            f"in DysFunc settings. Politely tell the user they can enable it with `dysfunc settings` or `/permissions`."
+            f"BANNED: '{tool_name}' requires [{label}] permission (currently OFF). "
+            f"Do NOT retry; tell the user they can enable it via /permissions."
         ),
     }
 
@@ -1049,6 +1026,42 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
         return _perm_denied("admin", name), False
 
     try:
+        if name == "run_tool":
+            target = str(args.get("name", "")).strip()
+            if not target or target == "run_tool":
+                return {"ok": False, "error": "Provide a valid target tool name."}, False
+            tspec = TOOL_SPEC_BY_NAME.get(target)
+            if tspec is None:
+                allowed_avail = [
+                    s.name
+                    for s in TOOL_SPECS
+                    if s.name != "run_tool"
+                    and not (
+                        (s.permission == "open" and not perms.open)
+                        or (s.permission == "read" and not perms.read)
+                        or (s.permission == "write" and not perms.write)
+                        or (s.permission == "admin" and not perms.admin)
+                    )
+                ]
+                return {
+                    "ok": False,
+                    "error": f"Unknown tool: {target}",
+                    "available": allowed_avail,
+                }, False
+            target_args = args.get("args") if isinstance(args.get("args"), dict) else {}
+            res, end_flag = execute_tool(target, target_args, cfg)
+            if not res.get("ok") and "permission" not in str(res.get("error", "")).lower():
+                props = tspec.parameters.get("properties", {}) if isinstance(tspec.parameters, dict) else {}
+                req = tspec.parameters.get("required", []) if isinstance(tspec.parameters, dict) else []
+                res = {
+                    **res,
+                    "schema_hint": {
+                        "required": req,
+                        "args": list(props.keys()),
+                    },
+                }
+            return res, end_flag
+
         if name == "end_conversation":
             return {"ok": True, "farewell": str(args.get("farewell") or "Have a wonderful day!")}, True
 
@@ -1084,9 +1097,9 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                         })
                     except OSError:
                         items.append({"name": entry.name, "type": "unreadable"})
-                    if len(items) >= 200:
+                    if len(items) >= 120:
                         break
-            return {"ok": True, "path": str(p.resolve()), "count": len(items), "entries": items}, False
+            return {"ok": True, "path": str(p.resolve()), "count": len(items), "entries": items, **({"truncated": True} if len(items) >= 120 else {})}, False
 
         if name == "scan_directory":
             p = _resolve_user_path(args["path"])
@@ -1195,7 +1208,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             if not p.exists() or not p.is_file():
                 return {"ok": False, "error": f"File not found: {p}"}, False
             start = max(1, int(args.get("start_line", 1)))
-            max_lines = min(400, max(1, int(args.get("max_lines", 200))))
+            max_lines = min(400, max(1, int(args.get("max_lines", 140))))
             with p.open("r", encoding="utf-8", errors="replace") as fh:
                 all_lines = fh.readlines()
             slice_lines = all_lines[start - 1 : start - 1 + max_lines]
@@ -1881,7 +1894,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             root = p.resolve()
             max_depth = min(6, max(1, int(args.get("max_depth", 3))))
             include_hidden = bool(args.get("include_hidden", False))
-            max_entries = min(400, max(10, int(args.get("max_entries", 150))))
+            max_entries = min(400, max(10, int(args.get("max_entries", 100))))
             tree_lines: list[str] = [f"{root.name}/"]
             count = 0
             truncated = False
@@ -2435,7 +2448,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                     "results": hits,
                 }, False
             start = max(1, int(args.get("start_line", 1)))
-            max_lines = min(400, max(1, int(args.get("max_lines", 160))))
+            max_lines = min(400, max(1, int(args.get("max_lines", 120))))
             chunk = "\n".join(all_lines[start - 1 : start - 1 + max_lines])
             if len(chunk) > 24000:
                 chunk = chunk[:24000] + "\n...[truncated]"
@@ -2453,7 +2466,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 api_key=cfg.active_tavily_key(),
                 query=str(args.get("query", "")),
                 search_depth=str(args.get("search_depth", "basic")),
-                max_results=int(args.get("max_results", 6) or 6),
+                max_results=int(args.get("max_results", 5) or 5),
                 topic=str(args.get("topic", "general")),
                 include_answer=bool(args.get("include_answer", True)),
                 include_domains=args.get("include_domains") if isinstance(args.get("include_domains"), list) else None,
@@ -2466,7 +2479,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 url=str(args.get("url", "")),
                 tavily_api_key=cfg.active_tavily_key(),
                 extract_depth=str(args.get("extract_depth", "basic")),
-                max_chars=int(args.get("max_chars", 8000) or 8000),
+                max_chars=int(args.get("max_chars", 4500) or 4500),
             )
             return res, False
 
@@ -2479,7 +2492,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 if args.get("cwd")
                 else (Path(cfg.default_workspace).resolve() if cfg.default_workspace and Path(cfg.default_workspace).exists() else Path.cwd().resolve())
             )
-            max_chars = min(50000, max(200, int(args.get("max_output_chars", 12000))))
+            max_chars = min(50000, max(200, int(args.get("max_output_chars", 4000))))
             strip_ansi = bool(args.get("strip_ansi", True))
             merge_stderr = bool(args.get("merge_stderr", False))
             grep_pat = str(args.get("grep", "")).strip()
@@ -2589,7 +2602,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             return job.snapshot(
                 tail_lines=int(args.get("tail_lines", 40)),
                 grep_pat=str(args.get("grep", "")).strip(),
-                max_output_chars=min(50000, max(200, int(args.get("max_output_chars", 12000)))),
+                max_output_chars=min(50000, max(200, int(args.get("max_output_chars", 4000)))),
             ), False
 
         if name == "wait_for_command":
@@ -2767,6 +2780,10 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
 
 def format_tool_call_preview(name: str, args: dict[str, Any]) -> str:
     """Compact one-line human-readable badge for live tool calls."""
+    if name == "run_tool" and args.get("name"):
+        inner_name = str(args.get("name"))
+        inner_args = args.get("args") if isinstance(args.get("args"), dict) else {}
+        return format_tool_call_preview(inner_name, inner_args)
     if not args:
         return f"{name}()"
     parts = []

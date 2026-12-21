@@ -6,6 +6,40 @@ All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open
 
 ---
 
+## v3.9.9 — 2026-12-21
+**Middle Update: Ultra-Lean AI Token Costs, Friendly Voice & Full Style Control, Cost-Efficient Mode, Saved JSON History, and Smarter Tool Safety.**
+
+### Improved (Voice & Control)
+- **Warm, friendly voice with full user control**: kept DysFunction AI warm and conversational on both casual and full prompts while making explicit that `PREFERENCES.md` (editable anytime via `/prefs <rule>` or `update_preferences`) always controls how the AI talks.
+
+## v3.8.9 — 2026-12-21
+**Ultra-Lean AI Token Costs (84–99% Lighter per Call) with Zero Loss of Functionality.**
+
+### Improved (AI Token Efficiency)
+- **Casual-chat fast path**: pure greetings & small talk (like `"hey"`, `"thanks"`, `"cool"`, `"lol"`) skip the entire tool catalog and file-editing essays completely and omit the `tools` / `tool_choice` payload keys when empty — keeping only a tiny identity/OS/permission line (~168 chars / **~42 tokens** on follow-ups, and ~658 chars / **~164 tokens** on turn 1 while still checking `PREFERENCES.md` & `MEMORY.md` once!). Asking `"what can you do"` or mentioning any task/file/path immediately brings back the full concise reference and exact matching tools.
+- **Tiered on-demand & permission-gated tool schemas**: sends only `run_tool` + turn-1 boot tools (`read_preferences`, `read_memory`, dropped automatically once read) + word-boundary/path-aware topic packs + tools already used or mentioned in the previous assistant message (and never sends schemas for permissions that are currently OFF). All 51 original tools stay 100% usable directly when relevant or via `run_tool(name, args)`.
+- **Self-healing `run_tool` bridge**: enforces identical permissions, blocks recursion, unwraps terminal/search/site UI cards cleanly, and returns a compact `schema_hint` (`required` + `args`) or `available` list **only on error** (zero extra tokens on success) so even smaller models recover on the first retry.
+- **Compressed all tool schemas & prompt**: trimmed verbose descriptions, redundant parameter hints, and empty `"required": []` arrays across Cohere, Gemini, and OpenAI-compatible providers (Groq, OpenRouter, Cloudflare Workers AI, custom). Deduplicated tool names already named in the prompt from the `More via run_tool:` line and removed duplicate `OFF` / `cwd`/`ws` lines.
+- **Smart memory deduplication with zero forgetting**: skips duplicating `PREFERENCES.md`/`MEMORY.md` inside the system prompt on turn 1 round 0 (since the AI reads them via tools immediately) and while untrimmed tool responses stay live in recent history — automatically re-including compact context if either file changes on disk (`mtime` + size) or once older turns are trimmed in long chats.
+- **Columnar tool outputs & noise stripping**: packs `list_directory` (**~48% smaller**) and `find_files` (with shared root prefix stripped, **~54% smaller**) as compact `cols` + `rows` arrays for the AI, strips duplicate bytes/domain/score and empty/false/null noise keys on `ok: true` results, and keeps terminal UI cards 100% untouched.
+- **Compact JSON & smarter history trimming**: uses `separators=(",",":")` on HTTP POST payloads, re-serialized tool args, and tool responses; lowers default tool output caps (all still user-overridable); and trims older turns (`keep_recent=6`, `max_old_chars=260`) plus stale duplicate snapshot outputs.
+- **Measured per-call reduction (vs 30,000-char / ~7,500-token baseline)**:
+  - Follow-up `"hey"` / `"thanks"`: **168 chars (~42 tok)** — **99.4% smaller** (no `tools` key sent)
+  - Turn 1 `"hey"` (boot): **658 chars (~164 tok)** — **97.8% smaller**
+  - `"what can you do"`: **2,189 chars (~547 tok)** — **92.7% smaller**
+  - File/web/edit/Admin tasks: **2,721–4,862 chars (~680–1,215 tok)** — **83.8–90.9% smaller**
+
+### Added
+- **Cost-Efficient Mode (opt-in, OFF by default)**: toggle via `dysfunc settings` or `/cost [on|off]` (alias `/eco`). When **OFF**, nothing is weakened or slowed down. When **ON**, the AI takes cute ~20-second "coffee break" pauses between large tool-call rounds (with countdown + explicit Cost-Efficient Mode notice, skippable with `Ctrl+C`), disables thinking tokens, caps AI-bound `list_directory` rows at 60 (`truncated: true`), skips the extra `More via run_tool` listing, and compacts/summarizes history sooner.
+- **Conversation history (JSON + resume)**: auto-saves sessions as owner-only (`0600`) JSON files under `~/.config/dysfunc/history/` (keeps latest 50) with readable transcripts, provider/model metadata, and workspace `cwd`. Browse, inspect JSON, delete, or resume right where you left off with `/history` (`/hist`, `/chats`, `/resume`) or `dysfunc history [list|json|delete]`.
+- **Zero-token rolling summarization**: new pure-stdlib summarizer in `dysfunc_cli/history.py` folds older clean turn boundaries (never splitting tool-call/response pairs) into a cumulative `Summary of earlier chat:` recap preserving user goals, tool outcomes, and paths with zero extra LLM calls.
+- **Multiline terminal input**: replaced plain `input()` with a zero-dependency reader supporting `Shift+Enter`, `Alt+Enter`, `Ctrl+J`, and bracketed paste for newlines while plain `Enter` submits (graceful non-TTY fallback).
+
+### Fixed & Improved
+- **Small-model tool efficiency coaching**: teaches smaller models (like Cohere) to map drives/folders first via `folder_tree`, `scan_directory`, or `discover_drives` instead of guessing from memory or listing folders one-by-one; auto-loads overview tools on folder prompts; and injects a 1-sentence local `tip` only if `list_directory` is called 3+ times in a single turn without an overview tool.
+- **Strict permission bans**: disabled permissions (`Open`, `Read`, `Write`, `Admin`) are no longer mentioned anywhere in the system prompt, get an explicit `BANNED (OFF — do NOT call)` line, are filtered out of `run_tool`'s `available` list, and return a terse `BANNED:` error on call.
+- **Slash-command typo guard**: unknown `/...` commands (like `/models`) are never sent to the AI — DysFunction suggests the closest match (e.g. `Did you mean '/model'?`) while still allowing real filesystem paths (e.g. `/home/user/Music`) through.
+
 ## v3.7.9 — 2026-12-20
 **Cloudflare Token Detection Fixes, First-Turn Memory & Preferences Check, and Updated README.**
 

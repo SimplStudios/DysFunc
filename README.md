@@ -1,6 +1,6 @@
 # DysFunction
 
-**v3.7.9** · Made by **SimplStudios**
+**v3.9.9** · Made by **SimplStudios**
 
 DysFunction is a free, open-source alternative to Claude Code and Cowork!
 
@@ -34,9 +34,15 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 ---
 
-## What's New in v3.7.9
-- **Cloudflare Token Detection Fixes** — smarter setup validation that catches pasted `cfk_` Global API Keys, blocks token values from overwriting Account ID or AI Gateway ID, cleans quotes/`Bearer ` prefixes, checks `CF_*`/`CLOUDFLARE_*` env aliases, activates newly added tokens immediately, rotates past `401`/`403` keys when fetching live models, and explains HTTP 401 `code: 10000` errors clearly.
-- **First-Turn Memory & Preferences Check** — on the first message of a new chat, the AI checks `PREFERENCES.md` and `MEMORY.md` once before replying.
+## What's New in v3.9.9
+- **Friendly Voice & Full Style Control** — stays warm, friendly, and natural even on ultra-lean prompts, while your `PREFERENCES.md` (edit anytime with `/prefs <rule>`) always controls how the AI talks.
+- **84–99% Lower AI Token Costs (Same Features, Way Lighter)** — pure greetings/small talk (`"hey"`, `"thanks"`) drop the tool catalog completely (**~48 tokens** overhead on follow-ups, **~170 tokens** on turn 1 while still reading `PREFERENCES.md`/`MEMORY.md` once!). Active tasks load only relevant tool schemas (with a self-healing `run_tool` bridge), deduplicate memory while live in history, pack `list_directory`/`find_files` as columnar rows (**~48–54% smaller**), strip empty JSON noise, and trim older history cleanly.
+- **Cost-Efficient Mode (OFF by default)** — toggle via `/cost [on|off]` (`/eco`) or `dysfunc settings`. Full power when OFF; when ON, adds cute ~20s coffee-break cooldowns between large tool rounds (skippable with `Ctrl+C`), turns off thinking tokens, and tightens caps/compaction.
+- **Saved JSON Conversation History & Zero-Token Rolling Summary** — auto-saves chats as JSON under `history/` (latest 50); view, inspect JSON, delete, or resume right where you left off with `/history` (`/resume`) or `dysfunc history`. Long chats auto-summarize older clean turn boundaries without spending extra AI tokens.
+- **Smarter Small-Model Tooling & Strict Permission Bans** — coaches smaller models to map drives/folders first via `folder_tree`/`scan_directory`/`discover_drives` instead of guessing or looping `list_directory`, completely hides & bans tools from OFF permissions (`Open`/`Read`/`Write`/`Admin`), adds `Shift+Enter` / `Ctrl+J` multiline chat input, and never sends unknown `/commands` (like `/models`) to the AI.
+- **Previously in v3.7.9**:
+  - **Cloudflare Token Detection Fixes** — smarter setup validation that catches pasted `cfk_` Global API Keys, blocks token values from overwriting Account ID or AI Gateway ID, cleans quotes/`Bearer ` prefixes, checks `CF_*`/`CLOUDFLARE_*` env aliases, activates newly added tokens immediately, rotates past `401`/`403` keys when fetching live models and during chat turns, and explains HTTP 401 `code: 10000` errors clearly.
+  - **First-Turn Memory & Preferences Check** — on the first message of a new chat, the AI checks `PREFERENCES.md` and `MEMORY.md` once before replying.
 - **Previously in v3.6.9**:
   - **Cloudflare Workers AI Provider** — built-in support with guided setup (`/cloudflare`), live newest-first model fetching (`GET /accounts/{id}/ai/models/search`), OpenAI-compatible chat + tool calling, multi-token rotation (`CLOUDFLARE_API_TOKEN`), Account ID (`CLOUDFLARE_ACCOUNT_ID`), and optional **AI Gateway ID** (`CLOUDFLARE_GATEWAY_ID` → `cf-aig-gateway-id` header). Uses a scoped `Workers AI - Read` + `Edit` token (no Global API Key required!).
   - **Instant `/end_convo` Slash Command** — type `/end_convo` (or `/end`) in AI chat to end the conversation immediately without waiting for the AI or answering a confirmation prompt.

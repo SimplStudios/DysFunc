@@ -101,8 +101,10 @@ def list_all_skills() -> list[AgentSkill]:
 
 
 def format_skills_for_prompt() -> str:
-    lines = []
+    parts = []
     for sk in list_all_skills():
-        tag = f" [{sk.source}]" if sk.source != "built-in" else ""
-        lines.append(f"  * {sk.name}{tag}: {sk.summary}")
-    return "\n".join(lines)
+        if sk.source != "built-in":
+            parts.append(f"{sk.name} ({sk.summary[:60]})")
+        else:
+            parts.append(sk.name)
+    return ", ".join(parts) + " (`list_skills`)"

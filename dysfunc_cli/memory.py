@@ -104,24 +104,43 @@ def update_doc(path: Path, content: str, mode: str = "append") -> tuple[int, int
     return prev_bytes, len(updated.encode("utf-8"))
 
 
-def format_memory_context(workspace: Path | None = None) -> str:
-    """Assemble global MEMORY.md, workspace MEMORY.md (if any), and PREFERENCES.md for the system prompt."""
+def doc_fingerprint(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _clip_doc_for_prompt(text: str, limit: int, tool_name: str) -> str:
+    compact = "\n".join(ln.rstrip() for ln in text.splitlines() if ln.strip())
+    if len(compact) <= limit:
+        return compact
+    return f"{compact[:limit].rstrip()}\n...[trimmed; {tool_name}()]"
+
+
+def format_memory_context(workspace: Path | None = None, *, compact_headers: bool = False) -> str:
+    """Assemble compact global MEMORY.md, workspace MEMORY.md (if any), and PREFERENCES.md for the system prompt."""
     mem_p, pref_p = ensure_default_docs()
     sections: list[str] = []
 
-    prefs_txt = read_doc(pref_p)[:3000]
+    prefs_txt = read_doc(pref_p)
     if prefs_txt:
-        sections.append(f"PROJECT FILE — PREFERENCES.md ({pref_p}):\n{prefs_txt}")
+        hdr = f"PREFERENCES.md ({pref_p}):" if compact_headers else f"PROJECT FILE — PREFERENCES.md ({pref_p}):"
+        sections.append(f"{hdr}\n{_clip_doc_for_prompt(prefs_txt, 1000, 'read_preferences')}")
 
-    mem_txt = read_doc(mem_p)[:4000]
+    mem_txt = read_doc(mem_p)
     if mem_txt:
-        sections.append(f"PROJECT FILE — MEMORY.md ({mem_p}):\n{mem_txt}")
+        hdr = f"MEMORY.md ({mem_p}):" if compact_headers else f"PROJECT FILE — MEMORY.md ({mem_p}):"
+        sections.append(f"{hdr}\n{_clip_doc_for_prompt(mem_txt, 1200, 'read_memory')}")
 
     if workspace is not None:
         ws_mem = get_memory_path(workspace, scope="workspace")
         if ws_mem.exists():
-            ws_txt = read_doc(ws_mem)[:3000]
+            ws_txt = read_doc(ws_mem)
             if ws_txt:
-                sections.append(f"PROJECT FILE — WORKSPACE MEMORY.md ({ws_mem}):\n{ws_txt}")
+                hdr = f"WS MEMORY.md ({ws_mem}):" if compact_headers else f"PROJECT FILE — WORKSPACE MEMORY.md ({ws_mem}):"
+                sections.append(f"{hdr}\n{_clip_doc_for_prompt(ws_txt, 800, 'read_memory')}")
 
-    return "\n\n".join(sections)
+    sep = "\n" if compact_headers else "\n\n"
+    return sep.join(sections)

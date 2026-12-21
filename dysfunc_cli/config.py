@@ -292,6 +292,7 @@ class DysFuncConfig:
     cloudflare_gateway_id: str = ""
     go_aliases: dict[str, str] = field(default_factory=dict)
     permissions: AIPermissions = field(default_factory=AIPermissions)
+    cost_efficient_mode: bool = False
 
     def __init__(
         self,
@@ -313,6 +314,7 @@ class DysFuncConfig:
         cloudflare_gateway_id: str = "",
         go_aliases: dict[str, str] | None = None,
         permissions: AIPermissions | None = None,
+        cost_efficient_mode: bool = False,
         *,
         cohere_api_key: str = "",
         gemini_api_key: str = "",
@@ -341,6 +343,7 @@ class DysFuncConfig:
             if str(k).strip() and str(v).strip()
         }
         self.permissions = permissions if permissions is not None else AIPermissions()
+        self.cost_efficient_mode = bool(cost_efficient_mode)
         # Migrate legacy constructor kwargs seamlessly into multi-key/model maps
         if cohere_api_key:
             self.add_api_keys("cohere", cohere_api_key)
@@ -678,6 +681,7 @@ class DysFuncConfig:
             cloudflare_gateway_id=str(raw.get("cloudflare_gateway_id", "")),
             go_aliases=raw.get("go_aliases") if isinstance(raw.get("go_aliases"), dict) else {},
             permissions=perms,
+            cost_efficient_mode=bool(raw.get("cost_efficient_mode", False)),
         )
 
 
