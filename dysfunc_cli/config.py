@@ -125,6 +125,42 @@ def get_models_cache_path() -> Path:
     return get_config_dir() / "models_cache.json"
 
 
+def get_search_cache_path() -> Path:
+    return get_config_dir() / "search_cache.json"
+
+
+def _get_config_fallback_dirs() -> list[Path]:
+    """Candidate config dirs (primary first) so settings survive sudo/XDG/macOS changes."""
+    override = os.environ.get("DYSFUNC_CONFIG_DIR")
+    if override:
+        return [Path(override)]
+    _user, home, _uid = get_real_user_info()
+    primary = get_config_dir()
+    cands: list[Path] = [primary]
+    if is_windows():
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            cands.append(Path(appdata) / "dysfunc")
+        cands.append(home / "AppData" / "Roaming" / "dysfunc")
+    elif is_macos():
+        cands.append(home / "Library" / "Application Support" / "dysfunc")
+        cands.append(home / ".config" / "dysfunc")
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        if xdg:
+            cands.append(Path(xdg) / "dysfunc")
+        cands.append(home / ".config" / "dysfunc")
+    cands.append(home / ".dysfunc")
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for d in cands:
+        key = str(d)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(d)
+    return deduped
+
+
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _CF_TOKEN_PREFIXES = ("cfut_", "cfat_", "cfk_")
@@ -283,10 +319,12 @@ class DysFuncConfig:
     default_workspace: str = ""
     default_folders: list[str] = field(default_factory=list)
     retention_days: int = 3  # 1-5 typical, custom allowed, 0 = keep forever
-    auto_update: bool = True
+    auto_update: bool = False
+    auto_update_opt_in: bool = False
     check_updates: bool = True
     last_update_check: float = 0.0
     latest_known_version: str = ""
+    skipped_version: str = ""
     tavily_api_key: str = ""
     cloudflare_account_id: str = ""
     cloudflare_gateway_id: str = ""
@@ -305,10 +343,12 @@ class DysFuncConfig:
         default_workspace: str = "",
         default_folders: list[str] | None = None,
         retention_days: int = 3,
-        auto_update: bool = True,
+        auto_update: bool = False,
+        auto_update_opt_in: bool = False,
         check_updates: bool = True,
         last_update_check: float = 0.0,
         latest_known_version: str = "",
+        skipped_version: str = "",
         tavily_api_key: str = "",
         cloudflare_account_id: str = "",
         cloudflare_gateway_id: str = "",
@@ -331,9 +371,11 @@ class DysFuncConfig:
         self.default_folders = list(default_folders) if default_folders is not None else []
         self.retention_days = retention_days
         self.auto_update = auto_update
+        self.auto_update_opt_in = bool(auto_update_opt_in)
         self.check_updates = check_updates
         self.last_update_check = last_update_check
         self.latest_known_version = latest_known_version
+        self.skipped_version = str(skipped_version or "")
         self.tavily_api_key = clean_api_key_token(tavily_api_key)
         self.cloudflare_account_id = clean_config_value(cloudflare_account_id)
         self.cloudflare_gateway_id = clean_config_value(cloudflare_gateway_id)
@@ -357,7 +399,7 @@ class DysFuncConfig:
     def active_tavily_key(self) -> str:
         if self.tavily_api_key.strip():
             return clean_api_key_token(self.tavily_api_key)
-        return clean_api_key_token(os.environ.get("TAVILY_API_KEY", ""))
+        return _first_env_value(("TAVILY_API_KEY", "TAVILY_KEY"))
 
     def active_cloudflare_account_id(self) -> str:
         saved = clean_config_value(self.cloudflare_account_id)
@@ -539,7 +581,10 @@ class DysFuncConfig:
                 self.active_key_index[pid] = cand_idx
                 # Persist rotated active index if keys are saved on device
                 if pid in self.api_keys:
-                    save_config(self)
+                    try:
+                        save_config(self)
+                    except OSError:
+                        pass
                 return cand_key, cur_idx + 1, cand_idx + 1
         return None
 
@@ -560,7 +605,7 @@ class DysFuncConfig:
             added = self.add_api_keys(pid, ",".join(env_keys))
             if added > 0:
                 changed = True
-        tav_env = clean_api_key_token(os.environ.get("TAVILY_API_KEY", ""))
+        tav_env = _first_env_value(("TAVILY_API_KEY", "TAVILY_KEY"))
         if tav_env and not self.tavily_api_key:
             self.tavily_api_key = tav_env
             changed = True
@@ -573,7 +618,10 @@ class DysFuncConfig:
             self.cloudflare_gateway_id = cf_gw
             changed = True
         if changed:
-            save_config(self)
+            try:
+                save_config(self)
+            except OSError:
+                return False
         return changed
 
     def to_dict(self) -> dict[str, Any]:
@@ -672,11 +720,13 @@ class DysFuncConfig:
             default_workspace=str(raw.get("default_workspace", "")),
             default_folders=folders,
             retention_days=retention,
-            auto_update=bool(raw.get("auto_update", True)),
+            auto_update=bool(raw.get("auto_update", False)) and bool(raw.get("auto_update_opt_in", False)),
+            auto_update_opt_in=bool(raw.get("auto_update_opt_in", False)),
             check_updates=bool(raw.get("check_updates", True)),
             last_update_check=last_check,
             latest_known_version=str(raw.get("latest_known_version", "")),
-            tavily_api_key=str(raw.get("tavily_api_key", "")),
+            skipped_version=str(raw.get("skipped_version", "")),
+            tavily_api_key=clean_api_key_token(str(raw.get("tavily_api_key", ""))),
             cloudflare_account_id=str(raw.get("cloudflare_account_id", "")),
             cloudflare_gateway_id=str(raw.get("cloudflare_gateway_id", "")),
             go_aliases=raw.get("go_aliases") if isinstance(raw.get("go_aliases"), dict) else {},
@@ -695,10 +745,17 @@ def mask_key(key: str) -> str:
     return f"{k[:4]}{'•' * min(10, len(k) - 8)}{k[-4:]}"
 
 
-def _secure_write_json(path: Path, payload: dict[str, Any] | list[Any]) -> None:
+def _secure_write_json(path: Path, payload: dict[str, Any] | list[Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    encoded = json.dumps(payload, indent=2)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(encoded)
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())
+        except OSError:
+            pass
     try:
         os.chmod(tmp, stat.S_IRUSR | stat.S_IWUSR)  # 0600 owner-only
     except OSError:
@@ -715,25 +772,48 @@ def _secure_write_json(path: Path, payload: dict[str, Any] | list[Any]) -> None:
                 os.chown(path, uid, gid)
             except (OSError, KeyError):
                 pass
+    return path
 
 
 def load_config() -> DysFuncConfig:
-    path = get_config_path()
-    if not path.exists():
-        return DysFuncConfig()
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return DysFuncConfig.from_dict(raw)
-    except (OSError, json.JSONDecodeError):
-        pass
-    return DysFuncConfig()
+    best_raw: dict[str, Any] | None = None
+    best_mtime_ns = -1
+    for cdir in _get_config_fallback_dirs():
+        path = cdir / "config.json"
+        if not path.exists():
+            continue
+        try:
+            st_mtime = path.stat().st_mtime_ns
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and st_mtime > best_mtime_ns:
+                best_mtime_ns = st_mtime
+                best_raw = raw
+        except json.JSONDecodeError:
+            # Preserve corrupt config as .bak instead of silently wiping user keys/settings
+            try:
+                bak = path.with_suffix(".json.bak")
+                if not bak.exists():
+                    bak.write_bytes(path.read_bytes())
+            except OSError:
+                pass
+        except OSError:
+            continue
+    return DysFuncConfig.from_dict(best_raw) if best_raw is not None else DysFuncConfig()
 
 
 def save_config(cfg: DysFuncConfig) -> Path:
-    path = get_config_path()
-    _secure_write_json(path, cfg.to_dict())
-    return path
+    payload = cfg.to_dict()
+    last_err: OSError | None = None
+    for cdir in _get_config_fallback_dirs():
+        target = cdir / "config.json"
+        try:
+            return _secure_write_json(target, payload)
+        except OSError as exc:
+            last_err = exc
+            continue
+    if last_err is not None:
+        raise last_err
+    return _secure_write_json(get_config_path(), payload)
 
 
 def load_models_cache(provider: str) -> list[tuple[str, str]]:

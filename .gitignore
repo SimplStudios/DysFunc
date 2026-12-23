@@ -29,7 +29,7 @@ playlist.m3u
 
 # Local archives & secrets
 *.zip
-!DysFunction-4.0.2.zip
+!DysFunction-4.0.3.zip
 *.tar.gz
 .env
 .env.*

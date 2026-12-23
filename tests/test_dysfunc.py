@@ -871,7 +871,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("4.0.2", buf_v.getvalue())
+            self.assertIn("4.0.3", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1972,7 +1972,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.web_search import inspect_site, provider_has_native_search, tavily_search
 
         # 1. Version, brand, CLI command name, CHANGELOG.md & install.ps1
-        self.assertEqual(__version__, "4.0.2")
+        self.assertEqual(__version__, "4.0.3")
         self.assertEqual(__app_name__, "DysFunction")
         self.assertEqual(__cli_name__, "dysfunc")
         self.assertEqual(__author__, "SimplStudios")
@@ -2190,7 +2190,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.utils import sanitize_filename
 
         # 1. Version bump, removed sweep/ytdlp/dl commands, docs & trust notice
-        self.assertEqual(__version__, "4.0.2")
+        self.assertEqual(__version__, "4.0.3")
         self.assertIn("go", SUBCOMMANDS)
         self.assertNotIn("sweep", SUBCOMMANDS)
         self.assertNotIn("ytdlp", SUBCOMMANDS)
@@ -2312,7 +2312,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
         from dysfunc_cli.memory import format_memory_context
 
-        self.assertEqual(__version__, "4.0.2")
+        self.assertEqual(__version__, "4.0.3")
         cfg = DysFuncConfig(
             default_workspace=str(self.tmp),
             permissions=AIPermissions(open=True, read=True, write=True, admin=False),
@@ -2328,11 +2328,11 @@ class DysFuncTests(unittest.TestCase):
         # 2. AI can read changelog & tutorial
         r_cl, _ = execute_tool("read_docs", {"doc": "changelog", "max_lines": 40}, cfg)
         self.assertTrue(r_cl["ok"], r_cl)
-        self.assertIn("v4.0.2", r_cl["content"])
+        self.assertIn("v4.0.3", r_cl["content"])
 
         r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "max_lines": 20}, cfg)
         self.assertTrue(r_tut["ok"], r_tut)
-        self.assertIn("4.0.2", r_tut["content"])
+        self.assertIn("4.0.3", r_tut["content"])
 
         # 3. AI reading README gets disclaimer/trust footer stripped
         r_rm, _ = execute_tool("read_docs", {"doc": "readme", "max_lines": 200}, cfg)
@@ -2446,7 +2446,7 @@ class DysFuncTests(unittest.TestCase):
         )
 
         # 1. Version & registry check
-        self.assertEqual(__version__, "4.0.2")
+        self.assertEqual(__version__, "4.0.3")
         self.assertIn("cloudflare", BUILTIN_PROVIDERS)
         self.assertIn("cloudflare", DEFAULT_PROVIDER_ORDER)
         self.assertEqual(BUILTIN_PROVIDERS["cloudflare"]["env_key"], "CLOUDFLARE_API_TOKEN")
@@ -2919,7 +2919,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.ai_tools import execute_tool, format_tool_call_preview
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
 
-        self.assertEqual(__version__, "4.0.2")
+        self.assertEqual(__version__, "4.0.3")
 
         # 1. Ultra-lean per-call overhead vs old 30,000-char baseline
         cfg_def = DysFuncConfig(
@@ -3192,21 +3192,24 @@ class DysFuncTests(unittest.TestCase):
             self.assertEqual(len(eco_ld["rows"]), 40)
             self.assertTrue(eco_ld["truncated"])
 
-            # 3. Cost-Efficient Mode coffee break (instant via sleep_fn) + disables thinking + anti-loop tip
+            # 3. Cost-Efficient Mode coffee break (10s, only on really big rounds) + anti-loop tip
             slept: list[float] = []
             seen_payloads: list[dict] = []
+            d1, d2, d3 = self.tmp / "sub1", self.tmp / "sub2", self.tmp / "sub3"
+            for sd in (d1, d2, d3):
+                sd.mkdir()
 
             def fake_post(url, headers, payload, timeout):
                 seen_payloads.append(copy.deepcopy(payload))
                 n = len(seen_payloads)
                 if n == 1:
                     return {"choices": [{"message": {"role": "assistant", "tool_calls": [
-                        {"id": "c1", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(self.tmp)})}},
-                        {"id": "c2", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(self.tmp)})}},
+                        {"id": "c1", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(d1)})}},
+                        {"id": "c2", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(d2)})}},
                     ]}}]}
                 if n == 2:
                     return {"choices": [{"message": {"role": "assistant", "tool_calls": [
-                        {"id": "c3", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(self.tmp)})}},
+                        {"id": "c3", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(d3)})}},
                     ]}}]}
                 return {"choices": [{"message": {"role": "assistant", "content": "Done!"}}]}
 
@@ -3224,9 +3227,8 @@ class DysFuncTests(unittest.TestCase):
                     openai_messages=oai_hist,
                     sleep_fn=slept.append,
                 )
-            self.assertEqual(sum(slept), 20.0)
-            self.assertIn("coffee break", out_buf.getvalue().lower())
-            self.assertIn("Cost-Efficient Mode is ON", out_buf.getvalue())
+            # Small 2-call / 1-call rounds do NOT trigger a coffee break anymore!
+            self.assertEqual(sum(slept), 0.0)
             # 3rd list_directory call gets anti-loop tip
             tool_msgs = [m["content"] for m in oai_hist if m.get("role") == "tool"]
             self.assertTrue(any("folder_tree or scan_directory" in t for t in tool_msgs))
@@ -3455,7 +3457,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.ai_providers import build_openai_tools
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
 
-        self.assertEqual(__version__, "4.0.2")
+        self.assertEqual(__version__, "4.0.3")
         cfg = DysFuncConfig(
             provider="groq",
             default_workspace=str(self.tmp),
@@ -3753,7 +3755,7 @@ class DysFuncTests(unittest.TestCase):
             strip_default_boilerplate,
         )
 
-        self.assertEqual(__version__, "4.0.2")
+        self.assertEqual(__version__, "4.0.3")
 
         # 1. Default boilerplate stripping preserves custom notes/preferences cleanly
         self.assertEqual(strip_default_boilerplate(DEFAULT_PREFERENCES_TEMPLATE), "")
@@ -4082,7 +4084,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
         from dysfunc_cli.custom_providers import _get_config_dir
 
-        self.assertEqual(__version__, "4.0.2")
+        self.assertEqual(__version__, "4.0.3")
 
         # 1. Groq HTTP 429 containing ".../settings/billing" upsell URL MUST classify as RateLimitError (NOT QuotaExhaustedError)
         groq_429_body = (
@@ -4548,6 +4550,395 @@ class DysFuncTests(unittest.TestCase):
         p_bogus = subprocess.run([sys.executable, "-m", "dysfunc_cli", "boguscmd999"], capture_output=True, text=True)
         self.assertEqual(p_bogus.returncode, 2)
         self.assertIn("Unknown command 'boguscmd999'", p_bogus.stderr)
+
+
+    def test_v402_user_update_choice_eco_10s_tavily_cache_cf_clef_and_antispam(self) -> None:
+        import io
+        import json
+        import os
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from dysfunc_cli.ai_agent import build_system_prompt, manage_tavily_key_interactive, run_ai_turn
+        from dysfunc_cli.ai_providers import _classify_http_error, fetch_models
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig, load_config, save_config
+        from dysfunc_cli.ui import MenuItem
+        from dysfunc_cli.updater import UpdateCheckResult, maybe_auto_update_on_start
+        from dysfunc_cli.web_search import clear_search_cache, inspect_site, tavily_search
+
+        old_cfg_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        cfg_dir = self.tmp / "cfg_v402_u"
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            # 1. Updates are opt-in (never forced by default!) & respect skipped_version
+            cfg_def = DysFuncConfig()
+            self.assertFalse(cfg_def.auto_update)
+            with (
+                redirect_stdout(io.StringIO()),
+                patch.dict(os.environ, {}, clear=False),
+                patch("sys.stdin.isatty", return_value=True),
+                patch("sys.stdout.isatty", return_value=True),
+                patch("dysfunc_cli.updater.check_for_update", return_value=UpdateCheckResult(checked=True, current_version="4.0.3", latest_version="4.1.0", update_available=True)),
+                patch("dysfunc_cli.updater.perform_update") as mock_upd,
+                patch("dysfunc_cli.ui.select_menu", return_value=MenuItem("skip_ver", "Skip")),
+            ):
+                os.environ.pop("DYSFUNC_NO_UPDATE_CHECK", None)
+                self.assertFalse(maybe_auto_update_on_start(cfg_def, Style(enabled=False)))
+                mock_upd.assert_not_called()
+            self.assertEqual(cfg_def.skipped_version, "4.1.0")
+            # Next check with skipped_version stays completely silent and never prompts
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("sys.stdout.isatty", return_value=True),
+                patch("dysfunc_cli.updater.check_for_update", return_value=UpdateCheckResult(checked=True, current_version="4.0.3", latest_version="4.1.0", update_available=True)),
+                patch("dysfunc_cli.ui.select_menu") as mock_menu,
+            ):
+                self.assertFalse(maybe_auto_update_on_start(cfg_def, Style(enabled=False)))
+                mock_menu.assert_not_called()
+
+            # 2. Eco mode: 10s coffee break ONLY on big requests (>=4 calls) + explicit anti-overspeak prompt
+            cfg_eco = DysFuncConfig(
+                provider="groq",
+                api_keys={"groq": ["g1"]},
+                models={"groq": "openai/gpt-oss-120b"},
+                cost_efficient_mode=True,
+                permissions=AIPermissions(open=True, read=True, write=True, admin=True),
+            )
+            sp_eco = build_system_prompt(cfg_eco, self.tmp, include_memory=False)
+            self.assertIn("don't oversay/overspeak", sp_eco)
+            self.assertIn("no spam/repeats", sp_eco)
+            self.assertLess(len(sp_eco), 1650)
+
+            dirs = [self.tmp / f"big{i}" for i in range(4)]
+            for d in dirs:
+                d.mkdir()
+            slept_big: list[float] = []
+            calls_big = {"i": 0}
+
+            def big_post(url, headers, payload, timeout):
+                calls_big["i"] += 1
+                if calls_big["i"] == 1:
+                    return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                        {"id": f"b{i}", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(d)})}}
+                        for i, d in enumerate(dirs)
+                    ]}}]}
+                return {"choices": [{"message": {"role": "assistant", "content": "Done."}}]}
+
+            buf_big = io.StringIO()
+            with redirect_stdout(buf_big):
+                run_ai_turn(cfg_eco, self.tmp, "scan 4 dirs", [], [], Style(enabled=False), http_post=big_post, openai_messages=[], sleep_fn=slept_big.append)
+            self.assertEqual(sum(slept_big), 10.0)
+            self.assertIn("waiting 10s", buf_big.getvalue())
+
+            # 3. Versatile Tavily save (strips ANSI/Bearer, verifies reload) + corrupt config backup
+            cfg_save = DysFuncConfig(provider="groq", api_keys={"groq": ["g1"]})
+            save_config(cfg_save)
+            buf_tav = io.StringIO()
+            with (
+                patch("dysfunc_cli.ai_agent.select_menu", return_value=MenuItem("set", "Set")),
+                patch("dysfunc_cli.ai_agent._prompt_secret", return_value="\x1b[200~Bearer tvly-clean12345\x1b[201~\n"),
+                redirect_stdout(buf_tav),
+            ):
+                manage_tavily_key_interactive(cfg_save, Style(enabled=False))
+            reloaded = load_config()
+            self.assertEqual(reloaded.tavily_api_key, "tvly-clean12345")
+            self.assertIn("Saved Tavily API key securely", buf_tav.getvalue())
+
+            # Corrupt config.json is backed up to .bak instead of silently erased
+            cfg_path = cfg_dir / "config.json"
+            cfg_path.write_text("{broken json", encoding="utf-8")
+            _ = load_config()
+            self.assertTrue((cfg_dir / "config.json.bak").exists())
+
+            # 4. Persistent search & site knowledge cache saves API calls and tokens
+            clear_search_cache()
+            post_hits = {"n": 0}
+
+            def fake_tav(url, headers, payload, timeout):
+                post_hits["n"] += 1
+                return {"answer": "Cached answer!", "results": [{"title": "Doc", "url": "https://example.com", "content": "Hello cache"}]}
+
+            r1 = tavily_search(api_key="tvly-k", query="dysfunc cache test", http_post=fake_tav)
+            r2 = tavily_search(api_key="tvly-k", query="DysFunc Cache Test", http_post=fake_tav)
+            self.assertTrue(r1["ok"] and not r1.get("cached"))
+            self.assertTrue(r2["ok"] and r2.get("cached"))
+            self.assertEqual(post_hits["n"], 1)
+
+            get_hits = {"n": 0}
+
+            def fake_site(url, headers, timeout):
+                get_hits["n"] += 1
+                return ("<html><title>Hi</title><body><p>Cached page body</p></body></html>", "text/html")
+
+            s1 = inspect_site("https://example.com/page", http_get_raw=fake_site)
+            s2 = inspect_site("https://example.com/page", http_get_raw=fake_site)
+            self.assertTrue(s1["ok"] and not s1.get("cached"))
+            self.assertTrue(s2["ok"] and s2.get("cached"))
+            self.assertEqual(get_hits["n"], 1)
+
+            # 5. Cloudflare non-chat model filter (@cf/cloudflare/clef-2) + code 5006 diagnosis
+            err_5006 = _classify_http_error(
+                400,
+                '{"errors":[{"message":"AiError: Bad input: Error: required properties at \'/\' are \'model,state,questions\'","code":5006}],"success":false}',
+                "Bad Request",
+            )
+            self.assertEqual(err_5006.category, "non_chat_model")
+            self.assertIn("chat model", err_5006.cause.lower())
+            self.assertIn("/model", err_5006.suggestion)
+
+            def fake_cf_models(url, headers, timeout):
+                return {"success": True, "result": [
+                    {"name": "@cf/cloudflare/clef-2", "task": {"name": "Text Generation"}},
+                    {"name": "@cf/baai/bge-large-en-v1.5", "task": {"name": "Text Embeddings"}},
+                    {"name": "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "task": {"name": "Text Generation"}, "properties": [{"property_id": "function_calling", "value": "true"}]},
+                ]}
+
+            cf_list = fetch_models("cloudflare", api_key="cfut_x", account_id="a" * 32, http_get=fake_cf_models)
+            cf_ids = [m[0] for m in cf_list]
+            self.assertNotIn("@cf/cloudflare/clef-2", cf_ids)
+            self.assertNotIn("@cf/baai/bge-large-en-v1.5", cf_ids)
+            self.assertIn("@cf/meta/llama-3.3-70b-instruct-fp8-fast", cf_ids)
+
+            # 6. Cross-provider anti-spam brake stops Cohere/all providers repeating identical calls!
+            cfg_co = DysFuncConfig(
+                provider="cohere",
+                api_keys={"cohere": ["c1"]},
+                models={"cohere": "command-a"},
+                permissions=AIPermissions(open=True, read=True, write=True, admin=True),
+            )
+            co_rounds = {"n": 0}
+
+            def spam_cohere(url, headers, payload, timeout):
+                co_rounds["n"] += 1
+                return {"message": {"role": "assistant", "tool_calls": [
+                    {"id": f"s{co_rounds['n']}", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(self.tmp)})}}
+                ]}}
+
+            buf_sp = io.StringIO()
+            with redirect_stdout(buf_sp):
+                run_ai_turn(cfg_co, self.tmp, "check folder", [], [], Style(enabled=False), http_post=spam_cohere, openai_messages=[])
+            self.assertEqual(co_rounds["n"], 3)
+            self.assertIn("Stopped repeated tool spam", buf_sp.getvalue())
+        finally:
+            if old_cfg_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_cfg_env
+
+
+    def test_v402_deep_audit_edge_cases_and_regressions(self) -> None:
+        import io
+        import json
+        import os
+        import time
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from dysfunc_cli.ai_agent import _render_search_card, _render_site_card, run_ai_turn
+        from dysfunc_cli.ai_providers import ProviderError, call_openai_compat, fetch_models
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig, load_config, save_config
+        from dysfunc_cli.updater import UpdateCheckResult, maybe_auto_update_on_start
+        from dysfunc_cli.web_search import clear_search_cache, inspect_site
+
+        old_cfg_env = os.environ.get("DYSFUNC_CONFIG_DIR")
+        cfg_dir = self.tmp / "cfg_v402_audit"
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(cfg_dir)
+        try:
+            # 1. Legacy config.json with auto_update=true (without auto_update_opt_in) never forces updates
+            legacy_cfg = DysFuncConfig.from_dict({"auto_update": True, "check_updates": True})
+            self.assertFalse(legacy_cfg.auto_update)
+            self.assertFalse(legacy_cfg.auto_update_opt_in)
+            opted_cfg = DysFuncConfig(auto_update=True, auto_update_opt_in=True, check_updates=True)
+            save_config(opted_cfg)
+            reloaded_opt = load_config()
+            self.assertTrue(reloaded_opt.auto_update)
+            self.assertTrue(reloaded_opt.auto_update_opt_in)
+
+            # 2. Stale primary config must NOT shadow a newer fallback config
+            dir_old = self.tmp / "cfg_old_primary"
+            dir_new = self.tmp / "cfg_new_fallback"
+            dir_old.mkdir()
+            dir_new.mkdir()
+            old_file = dir_old / "config.json"
+            new_file = dir_new / "config.json"
+            old_file.write_text(json.dumps({"tavily_api_key": "old-key"}), encoding="utf-8")
+            new_file.write_text(json.dumps({"tavily_api_key": "new-key"}), encoding="utf-8")
+            now_s = time.time()
+            os.utime(old_file, (now_s - 60, now_s - 60))
+            os.utime(new_file, (now_s, now_s))
+            with patch("dysfunc_cli.config._get_config_fallback_dirs", return_value=[dir_old, dir_new]):
+                self.assertEqual(load_config().tavily_api_key, "new-key")
+
+            # 3. Read-only config dir does not crash rotate_api_key() or auto_save_active_key()
+            cfg_ro = DysFuncConfig(provider="groq", api_keys={"groq": ["k1", "k2"]})
+            with patch("dysfunc_cli.config.save_config", side_effect=OSError("read-only")):
+                rotated = cfg_ro.rotate_api_key("groq", exhausted_keys={"k1"})
+                self.assertIsNotNone(rotated)
+                self.assertEqual(rotated[0], "k2")
+                with patch.dict(os.environ, {"GROQ_API_KEY": "env-k3"}, clear=False):
+                    # Honestly returns False when disk write fails, while keeping key usable in memory
+                    self.assertFalse(cfg_ro.auto_save_active_key())
+                    self.assertIn("env-k3", cfg_ro.api_keys["groq"])
+
+            # 4. Piped stdout (isatty=False) must NOT trigger interactive update menu
+            with (
+                patch("sys.stdin.isatty", return_value=True),
+                patch("sys.stdout.isatty", return_value=False),
+                patch("dysfunc_cli.updater.check_for_update", return_value=UpdateCheckResult(checked=True, current_version="4.0.3", latest_version="4.2.0", update_available=True)),
+                patch("dysfunc_cli.ui.select_menu") as mock_menu,
+            ):
+                os.environ.pop("DYSFUNC_NO_UPDATE_CHECK", None)
+                self.assertFalse(maybe_auto_update_on_start(DysFuncConfig(), Style(enabled=False)))
+                mock_menu.assert_not_called()
+
+            # 5. Anti-spam: canonicalizes trailing slash / key order / whitespace, allows post-edit re-verify, brakes mixed spam
+            cfg_t = DysFuncConfig(
+                provider="groq",
+                api_keys={"groq": ["g1"]},
+                models={"groq": "openai/gpt-oss-120b"},
+                permissions=AIPermissions(open=True, read=True, write=True, admin=True),
+            )
+            work = self.tmp / "verify_dir"
+            work.mkdir()
+            verify_step = {"i": 0}
+            seen_created: list[str] = []
+
+            def post_edit_verify(url, headers, payload, timeout):
+                verify_step["i"] += 1
+                if verify_step["i"] == 1:
+                    # First list_directory with trailing slash
+                    return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                        {"id": "v1", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(work) + "/"})}}
+                    ]}}]}
+                if verify_step["i"] == 2:
+                    # Repeat same call with different key order & no trailing slash -> MUST dedup
+                    return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                        {"id": "v2", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(work)})}}
+                    ]}}]}
+                if verify_step["i"] == 3:
+                    # Mutating write_file must clear read cache so re-listing succeeds!
+                    return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                        {"id": "v3", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": str(work / "note.txt"), "content": "hi"})}}
+                    ]}}]}
+                if verify_step["i"] == 4:
+                    # Post-edit re-verify list_directory -> MUST succeed (not deduped!)
+                    return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                        {"id": "v4", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(work)})}}
+                    ]}}]}
+                seen_created.append(json.dumps(payload["messages"][-1]))
+                return {"choices": [{"message": {"role": "assistant", "content": "Verified note.txt exists."}}]}
+
+            buf_v = io.StringIO()
+            with redirect_stdout(buf_v):
+                out_v, _ = run_ai_turn(cfg_t, work, "create note and verify", [], [], Style(enabled=False), http_post=post_edit_verify, openai_messages=[])
+            self.assertEqual(out_v, "Verified note.txt exists.")
+            self.assertTrue(seen_created and "note.txt" in seen_created[0] and "deduped" not in seen_created[0])
+
+            # 5b. Canonicalizes command whitespace & key order in anti-spam signature
+            ws_step = {"i": 0}
+            def ws_spam(url, headers, payload, timeout):
+                ws_step["i"] += 1
+                cmd = "echo   hi" if ws_step["i"] % 2 == 1 else "echo hi"
+                args = '{"path":"' + str(work) + '","command":"' + cmd + '"}' if ws_step["i"] == 1 else '{"command":"' + cmd + '","path":"' + str(work) + '/"}'
+                return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                    {"id": f"w{ws_step['i']}", "type": "function", "function": {"name": "run_shell_command", "arguments": args}}
+                ]}}]}
+            buf_ws = io.StringIO()
+            with redirect_stdout(buf_ws):
+                run_ai_turn(cfg_t, work, "run echo", [], [], Style(enabled=False), http_post=ws_spam, openai_messages=[])
+            self.assertEqual(ws_step["i"], 3)
+            self.assertIn("Stopped repeated tool spam", buf_ws.getvalue())
+
+            # 5c. Mixed-spam brake: 1 repeated call + 1 new call each round still trips total_spam_hits >= 6
+            mix_step = {"i": 0}
+            def mix_spam(url, headers, payload, timeout):
+                mix_step["i"] += 1
+                new_dir = work / f"m{mix_step['i']}"
+                new_dir.mkdir(exist_ok=True)
+                return {"choices": [{"message": {"role": "assistant", "tool_calls": [
+                    {"id": f"mr{mix_step['i']}", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(work)})}},
+                    {"id": f"mn{mix_step['i']}", "type": "function", "function": {"name": "list_directory", "arguments": json.dumps({"path": str(new_dir)})}},
+                ]}}]}
+            buf_mix = io.StringIO()
+            with redirect_stdout(buf_mix):
+                run_ai_turn(cfg_t, work, "scan forever", [], [], Style(enabled=False), http_post=mix_spam, openai_messages=[])
+            self.assertLessEqual(mix_step["i"], 7)
+            self.assertIn("Stopped repeated tool spam", buf_mix.getvalue())
+
+            # 6. OpenAI-compat: choices[0].text fallback + zero wasted retries on non_chat_model + expanded CF filter
+            def fake_text_only(url, headers, payload, timeout):
+                return {"choices": [{"text": "Hello from completion text!"}]}
+            r_txt = call_openai_compat(
+                chat_url="https://api.example.com/v1/chat/completions",
+                api_key="k",
+                model="weak-model",
+                messages=[{"role": "user", "content": "hi"}],
+                http_post=fake_text_only,
+            )
+            self.assertEqual(r_txt.text, "Hello from completion text!")
+
+            nc_attempts = {"n": 0}
+            def fake_5006(url, headers, payload, timeout):
+                nc_attempts["n"] += 1
+                raise ProviderError(
+                    'HTTP 400: {"errors":[{"message":"AiError: Bad input: Error: required properties at \'/\' are \'model,state,questions\'","code":5006}]}',
+                    status_code=400,
+                    category="non_chat_model",
+                )
+            with self.assertRaises(ProviderError) as ctx_nc:
+                call_openai_compat(
+                    chat_url="https://api.cloudflare.com/client/v4/accounts/x/ai/v1/chat/completions",
+                    api_key="k",
+                    model="@cf/cloudflare/clef-2",
+                    messages=[{"role": "user", "content": "hi"}],
+                    http_post=fake_5006,
+                )
+            self.assertEqual(ctx_nc.exception.category, "non_chat_model")
+            self.assertEqual(nc_attempts["n"], 1)
+
+            def fake_cf_extra(url, headers, timeout):
+                return {"success": True, "result": [
+                    {"name": "@cf/huggingface/distilbert-sst-2-int8", "task": {"name": "Text Classification"}},
+                    {"name": "@cf/meta/llama-guard-3-8b", "task": {"name": "Text Generation"}},
+                    {"name": "@cf/pipecat-ai/smart-turn-v2", "task": {"name": "Text Generation"}},
+                    {"name": "@cf/leonardo/phoenix-1.0", "task": {"name": "Text Generation"}},
+                    {"name": "@cf/qwen/qwen2.5-coder-32b-instruct", "task": {"name": "Text Generation"}},
+                ]}
+            cf_extra_ids = [m[0] for m in fetch_models("cloudflare", api_key="cfut_x", account_id="a" * 32, http_get=fake_cf_extra)]
+            self.assertEqual(cf_extra_ids, ["@cf/qwen/qwen2.5-coder-32b-instruct"])
+
+            # 6b. Empty model reply prints helpful notice instead of dead silence
+            def fake_empty(url, headers, payload, timeout):
+                return {"choices": [{"message": {"role": "assistant", "content": ""}}]}
+            buf_emp = io.StringIO()
+            with redirect_stdout(buf_emp):
+                run_ai_turn(cfg_t, work, "hey", [], [], Style(enabled=False), http_post=fake_empty, openai_messages=[])
+            self.assertIn("empty reply", buf_emp.getvalue().lower())
+
+            # 7. inspect_site trailing-slash cache normalization + CACHED badge on search/site cards
+            clear_search_cache()
+            site_calls = {"n": 0}
+            def fake_site_slash(url, headers, timeout):
+                site_calls["n"] += 1
+                return ("<html><title>Norm</title><body><p>Body</p></body></html>", "text/html")
+            sa = inspect_site("https://example.com/docs", http_get_raw=fake_site_slash)
+            sb = inspect_site("https://example.com/docs/", http_get_raw=fake_site_slash)
+            self.assertTrue(sa["ok"] and not sa.get("cached"))
+            self.assertTrue(sb["ok"] and sb.get("cached"))
+            self.assertEqual(site_calls["n"], 1)
+
+            buf_cards = io.StringIO()
+            with redirect_stdout(buf_cards):
+                _render_search_card({"query": "q", "results": [], "cached": True}, Style(enabled=False))
+                _render_site_card({"url": "https://example.com", "source": "fetch", "cached": True}, Style(enabled=False))
+            self.assertEqual(buf_cards.getvalue().count("CACHED"), 2)
+        finally:
+            if old_cfg_env is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_cfg_env
 
 
 if __name__ == "__main__":

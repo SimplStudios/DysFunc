@@ -95,7 +95,10 @@ from .virtual_shell import GLOBAL_JOB_MANAGER
 from .web_search import inspect_site, provider_has_native_search, tavily_search
 
 
-MAX_TOOL_ROUNDS = 20
+MAX_TOOL_ROUNDS = 14
+ECO_MAX_TOOL_ROUNDS = 8
+MAX_CALLS_PER_ROUND = 8
+ECO_MAX_CALLS_PER_ROUND = 6
 _SESSION_DOC_FPS: dict[int, tuple[tuple[int, int] | None, tuple[int, int] | None, tuple[int, int] | None]] = {}
 _SESSION_READ_CACHE: dict[int, dict[tuple[str, int | None, int | None], tuple[int, int, str]]] = {}
 
@@ -544,7 +547,7 @@ def build_system_prompt(
         if off_labels
         else ""
     )
-    eco_line = "Eco: ON (very brief).\n" if eco else ""
+    eco_line = "Eco: ON — don't oversay/overspeak (1-2 short lines).\n" if eco else ""
 
     env_parts = [os_name, f"cwd={cwd}"]
     if ws != str(cwd):
@@ -586,6 +589,11 @@ def build_system_prompt(
     )
     # Static prefix first (identity, voice, skills, permissions, tool ref, rules) for maximum automatic provider prefix caching;
     # dynamic fields (env, eco notice, rolling summary, memory) sit at the bottom.
+    rule_5 = (
+        "5. Use folder_tree/scan_directory/discover_drives first; batch; no spam/repeats.\n"
+        if eco
+        else "5. Efficiency: use folder_tree/scan_directory/discover_drives first (never list folders 1-by-1 or guess from memory); batch ops; never spam/repeat calls.\n"
+    )
     return (
         f"{intro_line}"
         f"Voice: warm, friendly, contractions, concise; match their excitement. PREFERENCES.md always controls how you talk (/prefs).\n"
@@ -601,7 +609,7 @@ def build_system_prompt(
         f"2. MEMORY.md, PREFERENCES.md, docs & tools = **project files**. Save facts (update_memory) & style (update_preferences).\n"
         f"3. EXTREME care on system files (confirm risky edits); chill on Downloads/user folders; no unprompted legal warnings.\n"
         f"{undo_rule}"
-        f"5. Efficiency: use folder_tree/scan_directory/discover_drives first (never list folders 1-by-1 or guess from memory); batch ops.\n"
+        f"{rule_5}"
         f"{rule_6}"
         f"Env: {'|'.join(env_parts)}\n"
         f"{eco_line}"
@@ -723,7 +731,7 @@ def _render_search_card(result: dict[str, Any], style: Style) -> None:
     inner_width = max(22, _chat_rule_width() - 6)
     query = str(result.get("query", "")).strip()
     items = result.get("results") or []
-    header = f"WEB SEARCH · {len(items)} result(s)"
+    header = f"WEB SEARCH · {len(items)} result(s)" + (" · CACHED" if result.get("cached") else "")
     print(_render_label_rule(style, header, style.bright_blue))
     bar = style.bright_blue("│")
     if query:
@@ -756,7 +764,7 @@ def _render_site_card(result: dict[str, Any], style: Style) -> None:
     inner_width = max(22, _chat_rule_width() - 6)
     url = str(result.get("url", ""))
     src = str(result.get("source", "fetch"))
-    header = f"SITE INSPECT · {src.upper()}"
+    header = f"SITE INSPECT · {src.upper()}" + (" · CACHED" if result.get("cached") else "")
     print(_render_label_rule(style, header, style.bright_blue))
     bar = style.bright_blue("│")
     if result.get("title"):
@@ -2250,14 +2258,31 @@ def manage_tavily_key_interactive(cfg: DysFuncConfig, style: Style) -> None:
         return
     if picked.key == "set":
         raw = _prompt_secret("  Paste Tavily API key (hidden, Enter to cancel): ")
-        if raw:
-            cfg.tavily_api_key = raw.strip()
-            save_config(cfg)
-            print(f"  {style.bright_green('✓')} Saved Tavily API key securely (chmod 0600).")
+        cleaned_key = clean_api_key_token(raw)
+        if not cleaned_key:
+            alt = _prompt_text("  No hidden input detected — paste visible key (or Enter to cancel): ")
+            cleaned_key = clean_api_key_token(alt)
+        if cleaned_key:
+            cfg.tavily_api_key = cleaned_key
+            try:
+                saved_to = save_config(cfg)
+            except OSError as exc:
+                print(f"  {style.bright_red('!')} Could not save Tavily key: {exc}")
+                return
+            check = load_config()
+            if clean_api_key_token(check.tavily_api_key) == cleaned_key:
+                print(f"  {style.bright_green('✓')} Saved Tavily API key securely to {saved_to} (chmod 0600).")
+            else:
+                print(f"  {style.bright_yellow('!')} Wrote Tavily key to {saved_to}, but another config file took priority on reload — check `DYSFUNC_CONFIG_DIR`.")
+        else:
+            print(f"  {style.dim('Cancelled — Tavily key unchanged.')}")
     elif picked.key == "clear":
         cfg.tavily_api_key = ""
-        save_config(cfg)
-        print(f"  {style.bright_green('✓')} Removed saved Tavily API key.")
+        try:
+            saved_to = save_config(cfg)
+            print(f"  {style.bright_green('✓')} Removed saved Tavily API key ({saved_to}).")
+        except OSError as exc:
+            print(f"  {style.bright_red('!')} Could not update config: {exc}")
 
 
 def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
@@ -2297,8 +2322,11 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
             style,
         )
         if choice is None or choice.key == "done":
-            save_config(cfg)
-            print(f"\n  {style.bright_green('✓')} Settings saved securely (chmod 0600).")
+            try:
+                saved_to = save_config(cfg)
+                print(f"\n  {style.bright_green('✓')} Settings saved securely to {saved_to} (chmod 0600).")
+            except OSError as exc:
+                print(f"\n  {style.bright_red('!')} Could not save settings: {exc}")
             return cfg
 
         if choice.key == "provider":
@@ -2318,7 +2346,7 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
         elif choice.key == "cost":
             cfg.cost_efficient_mode = not cfg.cost_efficient_mode
             save_config(cfg)
-            state_lbl = "ON — cute ~20s coffee breaks between large tool rounds & leaner caps" if cfg.cost_efficient_mode else "OFF — full power, zero stripping or waits"
+            state_lbl = "ON — ~10s coffee breaks on really big rounds & ultra-brief replies" if cfg.cost_efficient_mode else "OFF — full power, zero stripping or waits"
             print(f"\n  {style.bright_green('✓')} Cost-Efficient Mode is now {state_lbl}.")
         elif choice.key == "thinking":
             picked = select_menu(
@@ -2368,6 +2396,7 @@ def configure_ai_interactive(cfg: DysFuncConfig, style: Style) -> DysFuncConfig:
                     m = {t.key: t.checked for t in toggles}
                     cfg.check_updates = m["check"]
                     cfg.auto_update = m["auto"]
+                    cfg.auto_update_opt_in = m["auto"]
                     save_config(cfg)
 
 
@@ -2867,10 +2896,37 @@ def run_ai_turn(
     turn_undo_merge: set[Path] = set()
     turn_perm_deleted = 0
     turn_reply_texts: list[str] = []
+    seen_call_results: dict[str, tuple[str, bool, dict[str, Any]]] = {}
+    consecutive_spam_rounds = 0
+    total_spam_hits = 0
+    max_rounds = ECO_MAX_TOOL_ROUNDS if eco else MAX_TOOL_ROUNDS
+    max_calls_per_round = ECO_MAX_CALLS_PER_ROUND if eco else MAX_CALLS_PER_ROUND
+    non_dedup_tools = frozenset({"read_file", "check_command_job", "wait_for_command", "write_file", "edit_file", "patch_file", "create_directory", "batch_create_files", "delete_files", "move_or_copy", "organize_files", "sanitize_names", "prune_empty_dirs", "create_playlist", "archive_files", "extract_archive", "replace_in_files", "restore_undo", "redo_last_undo", "update_memory", "update_preferences", "configure_default_folders", "edit_metadata", "stop_command_job", "end_conversation"})
+    mutating_tools = frozenset({"write_file", "edit_file", "patch_file", "create_directory", "batch_create_files", "delete_files", "move_or_copy", "organize_files", "sanitize_names", "prune_empty_dirs", "create_playlist", "archive_files", "extract_archive", "replace_in_files", "restore_undo", "redo_last_undo", "run_shell_command", "edit_metadata", "update_memory", "update_preferences", "configure_default_folders"})
+    read_cache_tools = frozenset({"list_directory", "folder_tree", "scan_directory", "find_files", "search_text", "disk_stats", "music_audit", "find_duplicates", "file_info", "check_hashes", "check_integrity", "read_file", "read_preferences", "read_memory", "diff_files", "discover_drives"})
+    path_arg_keys = frozenset({"path", "root", "src", "dst", "dest", "directory", "folder", "target", "source"})
+
+    def _canonical_call_sig(t_name: str, t_args: Any) -> str:
+        if isinstance(t_args, dict):
+            norm: dict[str, Any] = {}
+            for ak, av in t_args.items():
+                if isinstance(av, str):
+                    sv = av.strip()
+                    if ak in path_arg_keys and len(sv) > 1 and not (len(sv) == 3 and sv[1:3] in (":\\", ":/")):
+                        sv = sv.rstrip("/\\") or "/"
+                    elif ak == "command":
+                        sv = " ".join(sv.split())
+                    norm[ak] = sv
+                else:
+                    norm[ak] = av
+            payload = json.dumps(norm, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        else:
+            payload = json.dumps(t_args, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+        return f"{t_name}:{payload}"
 
     streamer = ThoughtStreamer(style)
     try:
-        for _round in range(MAX_TOOL_ROUNDS):
+        for _round in range(max_rounds):
             _compact_history(
                 cohere_messages,
                 gemini_contents,
@@ -3033,6 +3089,11 @@ def run_ai_turn(
                         _render_ai_card(resp.text, style, label=f"DYSFUNCTION AI · {model or cfg.provider}")
 
             if not resp.tool_calls:
+                if not resp.text.strip():
+                    streamer.release_and_summarize()
+                    print(
+                        f"  {style.dim('(The model returned an empty reply — try sending that again, /think off, or switching models via /model.)')}"
+                    )
                 if dialect == "cohere" and resp.raw_content:
                     cohere_messages.append(resp.raw_content)
                 elif dialect == "gemini" and resp.raw_content:
@@ -3050,16 +3111,42 @@ def run_ai_turn(
 
             gemini_fn_responses: list[dict[str, Any]] = []
             round_output_chars = 0
-            for tc in resp.tool_calls:
+            round_spam_hits = 0
+            round_total_calls = len(resp.tool_calls)
+            for tc_idx, tc in enumerate(resp.tool_calls):
                 preview = format_tool_call_preview(tc.name, tc.arguments)
-                if streamer.is_active():
-                    # Execute the tool RIGHT NOW while thoughts keep streaming live!
-                    result, end_flag = execute_tool(tc.name, tc.arguments, cfg, undo_merge_roots=turn_undo_merge)
-                else:
-                    with Spinner(f"Running {preview}", style=style):
-                        result, end_flag = execute_tool(tc.name, tc.arguments, cfg, undo_merge_roots=turn_undo_merge)
-                status = style.bright_green("✓") if result.get("ok") else style.red("✗")
                 eff_name = str(tc.arguments.get("name", "")) if tc.name == "run_tool" else tc.name
+                eff_args = tc.arguments.get("args") if tc.name == "run_tool" and isinstance(tc.arguments.get("args"), dict) else tc.arguments
+                call_sig = _canonical_call_sig(eff_name, eff_args)
+                end_flag = False
+                if tc_idx >= max_calls_per_round:
+                    round_spam_hits += 1
+                    result = {
+                        "ok": False,
+                        "rate_guard": True,
+                        "error": f"Capped at {max_calls_per_round} calls/round to protect TPM — use results above or batch fewer calls.",
+                    }
+                elif call_sig in seen_call_results and (eff_name not in non_dedup_tools or not seen_call_results[call_sig][1]):
+                    round_spam_hits += 1
+                    result = {
+                        "ok": False,
+                        "deduped": True,
+                        "stop_repeating": True,
+                        "error": "Already ran this exact call in this turn — stop repeating it and use the earlier result.",
+                    }
+                else:
+                    if streamer.is_active():
+                        # Execute the tool RIGHT NOW while thoughts keep streaming live!
+                        result, end_flag = execute_tool(tc.name, tc.arguments, cfg, undo_merge_roots=turn_undo_merge)
+                    else:
+                        with Spinner(f"Running {preview}", style=style):
+                            result, end_flag = execute_tool(tc.name, tc.arguments, cfg, undo_merge_roots=turn_undo_merge)
+                    ok_val = bool(result.get("ok"))
+                    if ok_val and eff_name in mutating_tools:
+                        for stale_key in [k for k, (kn, _ko, _kr) in seen_call_results.items() if kn in read_cache_tools]:
+                            del seen_call_results[stale_key]
+                    seen_call_results[call_sig] = (eff_name, ok_val, result)
+                status = style.bright_green("✓") if result.get("ok") else style.red("✗")
                 if result.get("ok") and result.get("undo_root"):
                     u_root = str(result["undo_root"])
                     turn_undo_roots[u_root] = int(result.get("undo_count", turn_undo_roots.get(u_root, 0) + 1))
@@ -3100,7 +3187,6 @@ def run_ai_turn(
                 # Repeated read_file deduplication across ALL providers (checks live untrimmed history + mtime/size).
                 session_key = id(cohere_messages if dialect == "cohere" else (gemini_contents if dialect == "gemini" else oai_msgs))
                 if eff_name == "read_file" and isinstance(result, dict) and result.get("ok"):
-                    eff_args = tc.arguments.get("args") if tc.name == "run_tool" and isinstance(tc.arguments.get("args"), dict) else tc.arguments
                     sig = _file_sig_for_read(str(result.get("path") or eff_args.get("path") or ""))
                     if sig is not None:
                         rkey = (sig[0], eff_args.get("start_line"), eff_args.get("max_lines"))
@@ -3166,10 +3252,25 @@ def run_ai_turn(
             if should_exit:
                 break
 
-            # Cost-Efficient Mode: cute ~20s coffee break between large tool-call rounds
-            if eco and (len(resp.tool_calls) >= 2 or round_output_chars >= 1200 or _round >= 2):
+            # Anti-spam brake across ALL providers: stop immediately if a model keeps repeating identical calls.
+            total_spam_hits += round_spam_hits
+            if round_total_calls > 0 and round_spam_hits == round_total_calls:
+                consecutive_spam_rounds += 1
+                if consecutive_spam_rounds >= 2:
+                    with streamer.pause_for_output():
+                        print(f"  {style.bright_yellow('!')} Stopped repeated tool spam to protect your tokens-per-minute limit.")
+                    break
+            else:
+                consecutive_spam_rounds = 0
+            if total_spam_hits >= 6:
                 with streamer.pause_for_output():
-                    _coffee_break(20, style, sleep_fn=sleep_fn)
+                    print(f"  {style.bright_yellow('!')} Stopped repeated tool spam to protect your tokens-per-minute limit.")
+                break
+
+            # Cost-Efficient Mode: shorter 10s coffee break, ONLY on really big tool-call rounds
+            if eco and (len(resp.tool_calls) >= 4 or round_output_chars >= 4000 or _round >= 4):
+                with streamer.pause_for_output():
+                    _coffee_break(10, style, sleep_fn=sleep_fn)
     finally:
         streamer.close()
         _render_undo_reminder(turn_undo_roots, turn_perm_deleted, style)
@@ -3560,7 +3661,7 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                     continue
                 save_config(cfg)
                 if cfg.cost_efficient_mode:
-                    print(f"  {style.bright_green('✓')} Cost-Efficient Mode: ON — cute ~20s coffee breaks on large tool rounds & leaner caps.\n")
+                    print(f"  {style.bright_green('✓')} Cost-Efficient Mode: ON — ~10s coffee breaks on really big rounds & ultra-brief replies.\n")
                 else:
                     print(f"  {style.bright_green('✓')} Cost-Efficient Mode: OFF — full power, zero stripping or waits.\n")
                 continue

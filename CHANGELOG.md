@@ -6,6 +6,24 @@ All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open
 
 ---
 
+## v4.0.3 — 2026-12-23
+**Small Update: AI Command Anti-Hallucination Guards, Opt-In Updates, Smarter Config/Tavily Persistence & Search Cache, Cloudflare Non-Chat Filtering, Eco 10s Big-Round Breaks, and Cross-Provider Anti-Spam Hardening (Manual Mode Untouched).**
+
+### Added
+- **AI command anti-hallucination guards (`ai_tools.py`, `ai_agent.py`, `cli.py`)**: maps common hallucinated tool aliases and returns structured `did_you_mean` + allowed-tool suggestions on unknown tool calls (strictly respecting OFF permissions and Eco pruning), adds a concise system-prompt rule forbidding invented commands, flags hallucinated `/slash` commands or `dysfunc <subcmd>` references in AI replies after a turn, and rejects unknown bare `dysfunc <typo>` CLI subcommands with exit code `2` and a close-match hint.
+- **Persistent search & site knowledge cache (`web_search.py`, `config.py`, `ai_agent.py`)**: caches Tavily searches (24h general / 6h news) and `inspect_site` lookups (24h, trailing-slash normalized) in `search_cache.json` (max 60 entries, atomic writes) to avoid duplicate API calls and save tokens, and marks hits with a `CACHED` badge on search/site cards.
+
+### Changed & Improved
+- **Updates are now opt-in — never forced (`config.py`, `updater.py`, `ai_agent.py`)**: defaults `auto_update` to `False` with an interactive update menu (*Update now*, *Skip for now*, *Skip vX.Y.Z*, *Update now & turn on auto-update*) plus `skipped_version` memory. Adds `auto_update_opt_in` so legacy configs with old `"auto_update": true` don't force updates unless explicitly opted in, and checks `sys.stdout.isatty()` so piped shells never hang on a menu.
+- **Eco Mode tuned (`ai_agent.py`, `README.md`)**: shortens coffee breaks from `20s` to `10s` and triggers them only on really big rounds (`>= 4` calls, `>= 4,000` output chars, or round `>= 4`), adds explicit `"don't oversay/overspeak"` and `"no spam/repeats"` guidance while keeping total Eco turn-1 prompt under `1,650` chars.
+
+### Fixed
+- **Stale config shadowing & versatile Tavily/settings saving (`config.py`, `ai_agent.py`)**: `load_config()` now compares valid `config.json` files across fallback directories and picks the newest (`st_mtime_ns`) so a stale root-owned primary file never hides newer saved settings/keys. Strips ANSI escapes and `Bearer ` prefixes on Tavily key paste, supports `TAVILY_KEY` env alias, backs up corrupt `config.json` to `.json.bak`, uses PID-unique atomic fsynced writes, verifies reload on save, and catches `OSError` in `rotate_api_key()` / `auto_save_active_key()` on read-only config directories.
+- **Cloudflare non-chat models & silent weak models (`ai_providers.py`, `ai_agent.py`)**: classifies HTTP 400 code `5006` / `"required properties at '/'"` as `non_chat_model` and returns immediately without wasting retries; filters non-chat Cloudflare models (including `clef`, `bge`, `distilbert`, `deberta`, `roberta`, `llama-guard`, `sentiment`, `pii`, `vqa`, `clip`, `ocr`, `smart-turn`, `phoenix`, `eval`, `judge`); adds `choices[0].text` completion fallback; and prints a helpful notice when a model returns an empty reply instead of dead silence.
+- **Cross-provider anti-spam brake (`ai_agent.py`)**: caps per-round calls (`8` Normal / `6` Eco) and blocks repeated identical tool calls with canonicalized signatures (sorted JSON keys, stripped trailing slashes, collapsed command whitespace) plus a mixed-spam brake (`total_spam_hits >= 6`). Successful mutating tools automatically clear read-only dedup entries so the AI can legitimately re-verify edited or deleted folders.
+
+---
+
 ## v4.0.2 — 2026-12-23
 **Small Update: Groq HTTP 429 Classification & Retry-After Hints, Clean Header Wrapping, Cohere Tool-Call Prompt Clarity, and macOS/Windows `PROVIDERS.md` Path Parity (Manual Mode Untouched).**
 
@@ -40,7 +58,7 @@ All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open
 - **Expanded TOON-TSV, stale masking & pointer stubs**: added TOON-TSV rows for `discover_drives` and `find_duplicates`, masked older bulky `search_tool`/`inspect_site`/`music_audit`/`disk_stats` outputs cleanly in multi-turn history, and enabled oversized output pointer stubs across both Normal (>8k) and Eco (>3.5k) modes.
 
 ### Improved (Aggressive Cost-Efficient Mode — OFF by Default)
-- **Single meta-tool schema + pruned Eco helpers**: when Cost-Efficient Mode is ON, sends **only `run_tool`** (`1,329 → 242` chars on OpenAI/Cohere, **238** on Gemini — **-74.0%** schema tokens vs v4.0.0 Eco), prunes 17 heavy/secondary convenience helpers (`ECO_PRUNED_TOOLS`) cleanly without errors, collapses custom `PREFERENCES.md`/`MEMORY.md` to 1 short line (`<=140` chars), disables thinking tokens completely, tightens output caps (`list_directory` 40, `find_files` 25, `folder_tree` 40 lines, `read_file` 2,000 chars, `run_shell_command` 1,200/500, `search_tool` 3, `search_text` 15, `inspect_site` 1,200), auto-summarizes sooner (`6` msgs / `3,500` chars / `keep_recent=3`), and lowers total turn-1 prompt+tools to **~1,550 chars (~387 tokens)** while keeping cute ~20s coffee breaks. *Manual Mode was not touched.*
+- **Single meta-tool schema + pruned Eco helpers**: when Cost-Efficient Mode is ON, sends **only `run_tool`** (`1,329 → 242` chars on OpenAI/Cohere, **238** on Gemini — **-74.0%** schema tokens vs v4.0.0 Eco), prunes 17 heavy/secondary convenience helpers (`ECO_PRUNED_TOOLS`) cleanly without errors, collapses custom `PREFERENCES.md`/`MEMORY.md` to 1 short line (`<=140` chars), disables thinking tokens completely, tightens output caps (`list_directory` 40, `find_files` 25, `folder_tree` 40 lines, `read_file` 2,000 chars, `run_shell_command` 1,200/500, `search_tool` 3, `search_text` 15, `inspect_site` 1,200), auto-summarizes sooner (`6` msgs / `3,500` chars / `keep_recent=3`), and uses shorter ~10s coffee breaks only on really big rounds (**<1,650 chars** total turn-1 prompt+tools). *Manual Mode was not touched.*
 
 ---
 

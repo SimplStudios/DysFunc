@@ -149,16 +149,20 @@ def perform_update(style: Style) -> tuple[bool, str]:
 
 def maybe_auto_update_on_start(cfg: DysFuncConfig, style: Style) -> bool:
     """
-    Quick update check on launch; auto-updates if enabled.
-    Returns True if a new version was just installed (caller should exit so
-    Python doesn't mix stale in-memory modules with freshly written files).
+    Quick update check on launch. Never forces an update unless the user opted into auto_update;
+    otherwise asks interactively on a TTY (or prints a one-line hint in non-interactive shells).
+    Returns True if a new version was just installed (caller should exit cleanly).
     """
+    import sys
+
     if not cfg.check_updates:
         return False
     if os.environ.get("DYSFUNC_NO_UPDATE_CHECK"):
         return False
     res = check_for_update(cfg, force=False, timeout=2.0)
     if not res.update_available:
+        return False
+    if cfg.skipped_version and res.latest_version == cfg.skipped_version:
         return False
     print(f"\n  {style.bright_yellow('Update available:')} v{res.current_version} → {style.bright_green(f'v{res.latest_version}')}")
     if cfg.auto_update:
@@ -168,6 +172,43 @@ def maybe_auto_update_on_start(cfg: DysFuncConfig, style: Style) -> bool:
             print(f"  {style.bright_green('✓')} {msg}\n")
             return True
         print(f"  {style.yellow('!')} {msg} You can try `dysfunc update` later.\n")
+        return False
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from .ui import MenuItem, select_menu
+
+        picked = select_menu(
+            f"Update DysFunction to v{res.latest_version}?",
+            [
+                MenuItem("now", f"Update now (v{res.latest_version})", badge="UPD"),
+                MenuItem("skip", "Skip for now", badge="SKIP"),
+                MenuItem("skip_ver", f"Skip v{res.latest_version} until next release", badge="MUTE"),
+                MenuItem("auto", "Update now & turn on auto-update", badge="AUTO"),
+            ],
+            style,
+        )
+        if picked and picked.key in ("now", "auto"):
+            if picked.key == "auto":
+                cfg.auto_update = True
+                cfg.auto_update_opt_in = True
+                try:
+                    save_config(cfg)
+                except OSError:
+                    pass
+            ok, msg = perform_update(style)
+            if ok:
+                print(f"  {style.bright_green('✓')} {msg}\n")
+                return True
+            print(f"  {style.yellow('!')} {msg} You can try `dysfunc update` later.\n")
+            return False
+        if picked and picked.key == "skip_ver":
+            cfg.skipped_version = res.latest_version
+            try:
+                save_config(cfg)
+            except OSError:
+                pass
+            print(f"  {style.dim(f'Skipped v{res.latest_version} — run `dysfunc update` anytime.')}\n")
+            return False
+        print(f"  {style.dim('Skipping update — run `dysfunc update` whenever you want.')}\n")
         return False
     print(f"  {style.dim('Run `dysfunc update` whenever you want to update.')}\n")
     return False

@@ -214,6 +214,14 @@ def _classify_http_error(code: int, body: str, reason: str, headers: Any = None)
             suggestion="Run `/clear` to start a fresh chat, or inspect smaller file slices.",
         )
     if code in (400, 422):
+        if "5006" in low or ("required properties at '/'" in low and "messages" not in low):
+            return ProviderError(
+                msg,
+                status_code=code,
+                category="non_chat_model",
+                cause="This model isn't a chat model — it expects a special structured input format instead of normal chat messages.",
+                suggestion="Run `/model` and switch to a chat model (like Llama, Qwen, Gemma, Mistral, or DeepSeek).",
+            )
         return ProviderError(
             msg,
             status_code=code,
@@ -571,6 +579,17 @@ def fetch_models(
                 suggestion="Verify your Account ID and make sure your scoped token has `Workers AI - Read` + `Workers AI - Edit`.",
             )
         raw_cf = data.get("result") if isinstance(data.get("result"), list) else []
+        non_chat_markers = (
+            "clef", "bge-", "embedding", "embed", "reranker", "whisper", "melotts",
+            "tts", "deepgram", "aura", "flux", "sdxl", "stable-diffusion",
+            "dreamshaper", "inpainting", "resnet", "detr", "yolo", "uform",
+            "bart", "m2m100", "indictrans", "llama-guard", "prompt-guard",
+            "guard-", "moderation", "classifier", "distilbert", "deberta",
+            "roberta", "bert-", "sentiment", "pii", "vqa", "vit-", "clip",
+            "siglip", "turn-detector", "smart-turn", "pipecat", "trocr",
+            "got-ocr", "ocr", "sam-", "segment", "leonardo", "lucid", "phoenix",
+            "llava", "eval", "judge",
+        )
         cf_ranked: list[tuple[tuple[float, int, float, str], str, str]] = []
         for item in raw_cf:
             if not isinstance(item, dict):
@@ -578,6 +597,14 @@ def fetch_models(
             mid = str(item.get("name") or item.get("id") or "").strip()
             if not mid:
                 continue
+            mid_low = mid.lower()
+            if any(bad in mid_low for bad in non_chat_markers):
+                continue
+            task_obj = item.get("task")
+            if isinstance(task_obj, dict):
+                tname = str(task_obj.get("name") or "").lower()
+                if tname and not any(ok in tname for ok in ("text generation", "chat", "instruction", "llm")):
+                    continue
             ts = _parse_created_ts(item.get("created") or item.get("created_at") or item.get("modified_at"))
             parts = []
             props = item.get("properties")
@@ -1239,7 +1266,7 @@ def call_openai_compat(
             data = http_post(chat_url, headers, payload, 90.0)
             break
         except ProviderError as exc:
-            if exc.status_code not in (400, 422):
+            if exc.status_code not in (400, 422) or exc.category == "non_chat_model":
                 raise
             err_l = (str(exc) + " " + (exc.cause or "")).lower()
             no_reasoning_pending = (not use_re and not use_or_reasoning and not use_rf)
@@ -1330,6 +1357,11 @@ def call_openai_compat(
                     thinking_parts.extend(extracted)
                     if cleaned:
                         text_parts.append(cleaned)
+    if not text_parts and isinstance(choices[0], dict) and isinstance(choices[0].get("text"), str):
+        cleaned, extracted = _strip_think_tags(choices[0]["text"])
+        thinking_parts.extend(extracted)
+        if cleaned:
+            text_parts.append(cleaned)
 
     tool_calls: list[ToolCall] = []
     raw_tcs = message.get("tool_calls") or []

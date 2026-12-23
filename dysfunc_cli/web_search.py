@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -12,6 +14,7 @@ from html.parser import HTMLParser
 from typing import Any, Callable
 
 from . import __version__
+from .config import _secure_write_json, get_search_cache_path
 
 
 HttpPostFn = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
@@ -19,6 +22,71 @@ HttpRawGetFn = Callable[[str, dict[str, str], float], tuple[str, str]]
 
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 TAVILY_EXTRACT_URL = "https://api.tavily.com/extract"
+_SEARCH_CACHE_MAX_ENTRIES = 60
+_SEARCH_TTL_GENERAL_SEC = 24 * 3600
+_SEARCH_TTL_NEWS_SEC = 6 * 3600
+_SITE_TTL_SEC = 24 * 3600
+
+
+def _cache_key(kind: str, parts: list[Any]) -> str:
+    raw = json.dumps([kind, *parts], separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _load_search_cache() -> dict[str, Any]:
+    path = get_search_cache_path()
+    if not path.exists():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _get_cached_entry(key: str, ttl_sec: int) -> dict[str, Any] | None:
+    cache = _load_search_cache()
+    item = cache.get(key)
+    if not isinstance(item, dict):
+        return None
+    ts = float(item.get("ts") or 0.0)
+    if ts <= 0 or (time.time() - ts) > ttl_sec:
+        return None
+    data = item.get("data")
+    if isinstance(data, dict) and data.get("ok"):
+        return {**data, "cached": True}
+    return None
+
+
+def _put_cached_entry(key: str, data: dict[str, Any]) -> None:
+    if not isinstance(data, dict) or not data.get("ok"):
+        return
+    try:
+        cache = _load_search_cache()
+        cache[key] = {"ts": time.time(), "data": data}
+        if len(cache) > _SEARCH_CACHE_MAX_ENTRIES:
+            ordered = sorted(
+                cache.items(),
+                key=lambda kv: float(kv[1].get("ts") or 0.0) if isinstance(kv[1], dict) else 0.0,
+                reverse=True,
+            )[:_SEARCH_CACHE_MAX_ENTRIES]
+            cache = dict(ordered)
+        _secure_write_json(get_search_cache_path(), cache)
+    except OSError:
+        pass
+
+
+def clear_search_cache() -> int:
+    """Clear persisted search/knowledge cache and return number of entries removed."""
+    cache = _load_search_cache()
+    count = len(cache)
+    path = get_search_cache_path()
+    if path.exists():
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return count
 
 
 def provider_has_native_search(provider: str, model: str = "") -> bool:
@@ -153,8 +221,9 @@ def tavily_search(
     include_domains: list[str] | None = None,
     exclude_domains: list[str] | None = None,
     http_post: HttpPostFn = _default_post,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Run a Tavily web search and return cleanly organized results."""
+    """Run a Tavily web search with persistent TTL caching to save API credits and tokens."""
     key = api_key.strip()
     if not key:
         return {
@@ -171,6 +240,14 @@ def tavily_search(
     depth = "advanced" if str(search_depth).lower() == "advanced" else "basic"
     top = "news" if str(topic).lower() == "news" else "general"
     limit = min(12, max(1, int(max_results or 6)))
+    inc_dom = sorted(str(d).strip().lower() for d in (include_domains or []) if str(d).strip())
+    exc_dom = sorted(str(d).strip().lower() for d in (exclude_domains or []) if str(d).strip())
+    ttl = _SEARCH_TTL_NEWS_SEC if top == "news" else _SEARCH_TTL_GENERAL_SEC
+    ckey = _cache_key("search", [q.lower(), depth, top, limit, bool(include_answer), inc_dom, exc_dom])
+    if use_cache:
+        cached = _get_cached_entry(ckey, ttl)
+        if cached is not None:
+            return cached
 
     payload: dict[str, Any] = {
         "api_key": key,
@@ -180,10 +257,10 @@ def tavily_search(
         "max_results": limit,
         "include_answer": bool(include_answer),
     }
-    if include_domains:
-        payload["include_domains"] = [str(d).strip() for d in include_domains if str(d).strip()]
-    if exclude_domains:
-        payload["exclude_domains"] = [str(d).strip() for d in exclude_domains if str(d).strip()]
+    if inc_dom:
+        payload["include_domains"] = inc_dom
+    if exc_dom:
+        payload["exclude_domains"] = exc_dom
 
     headers = {
         "Content-Type": "application/json",
@@ -219,13 +296,16 @@ def tavily_search(
             entry["published_date"] = str(item["published_date"])
         results_out.append(entry)
 
-    return {
+    out = {
         "ok": True,
         "query": q,
         "answer": str(data.get("answer") or "").strip(),
         "count": len(results_out),
         "results": results_out,
     }
+    if use_cache:
+        _put_cached_entry(ckey, out)
+    return out
 
 
 def inspect_site(
@@ -235,9 +315,10 @@ def inspect_site(
     max_chars: int = 8000,
     http_post: HttpPostFn = _default_post,
     http_get_raw: HttpRawGetFn = _default_raw_get,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     """
-    Inspect a specific URL and return clean readable text.
+    Inspect a specific URL and return clean readable text (with persistent TTL cache).
     Uses Tavily /extract when a Tavily key is set, falling back smoothly to stdlib HTML extraction.
     """
     target = url.strip()
@@ -247,6 +328,14 @@ def inspect_site(
         target = "https://" + target
 
     cap = min(24000, max(500, int(max_chars or 8000)))
+    edepth = "advanced" if str(extract_depth).lower() == "advanced" else "basic"
+    norm_url_key = target.rstrip("/")
+    ckey = _cache_key("site", [norm_url_key, edepth, cap])
+    if use_cache:
+        cached = _get_cached_entry(ckey, _SITE_TTL_SEC)
+        if cached is not None:
+            return cached
+
     key = tavily_api_key.strip()
     tav_note = ""
 
@@ -259,7 +348,7 @@ def inspect_site(
         payload = {
             "api_key": key,
             "urls": [target],
-            "extract_depth": "advanced" if str(extract_depth).lower() == "advanced" else "basic",
+            "extract_depth": edepth,
         }
         try:
             data = http_post(TAVILY_EXTRACT_URL, headers, payload, 25.0)
@@ -268,7 +357,7 @@ def inspect_site(
                 raw_txt = str(extracted[0].get("raw_content") or extracted[0].get("content") or "").strip()
                 if raw_txt:
                     truncated = len(raw_txt) > cap
-                    return {
+                    out = {
                         "ok": True,
                         "url": target,
                         "domain": _domain_of(target),
@@ -278,6 +367,9 @@ def inspect_site(
                         "truncated": truncated,
                         "content": raw_txt[:cap],
                     }
+                    if use_cache:
+                        _put_cached_entry(ckey, out)
+                    return out
         except RuntimeError as exc:
             tav_note = str(exc)
 
@@ -304,7 +396,7 @@ def inspect_site(
         links = 0
 
     truncated = len(text) > cap
-    return {
+    out = {
         "ok": True,
         "url": target,
         "domain": _domain_of(target),
@@ -315,3 +407,6 @@ def inspect_site(
         "truncated": truncated,
         "content": text[:cap],
     }
+    if use_cache:
+        _put_cached_entry(ckey, out)
+    return out
