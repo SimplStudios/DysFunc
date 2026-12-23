@@ -6,6 +6,7 @@ import os
 import platform
 import shutil
 import sys
+import textwrap
 
 
 WELCOME_BANNER = r"""
@@ -174,14 +175,19 @@ def render_phase_header(style: Style, step: int, total: int, title: str, subtitl
 
 def render_section_header(style: Style, title: str, subtitle: str = "") -> str:
     width = min(68, max(38, terminal_width() - 4))
+    inner = width - 2
     bar = "─" * width
     out = [
         "",
         style.cyan(f"╭{bar}╮"),
-        style.cyan("│ ") + style.bold(title[: width - 2].ljust(width - 2)) + style.cyan(" │"),
     ]
+    title_lines = textwrap.wrap(title, width=inner, break_long_words=True, break_on_hyphens=False) or [""]
+    for ln in title_lines:
+        out.append(style.cyan("│ ") + style.bold(ln.ljust(inner)) + style.cyan(" │"))
     if subtitle:
-        out.append(style.cyan("│ ") + style.dim(subtitle[: width - 2].ljust(width - 2)) + style.cyan(" │"))
+        sub_lines = textwrap.wrap(subtitle, width=inner, break_long_words=True, break_on_hyphens=False) or [""]
+        for ln in sub_lines:
+            out.append(style.cyan("│ ") + style.dim(ln.ljust(inner)) + style.cyan(" │"))
     out.append(style.cyan(f"╰{bar}╯"))
     return "\n".join(out)
 

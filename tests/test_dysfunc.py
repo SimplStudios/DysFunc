@@ -871,7 +871,7 @@ class DysFuncTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     main(["--version"])
             self.assertEqual(cm.exception.code, 0)
-            self.assertIn("4.0.1", buf_v.getvalue())
+            self.assertIn("4.0.2", buf_v.getvalue())
         finally:
             if old_env is None:
                 os.environ.pop("DYSFUNC_CONFIG_DIR", None)
@@ -1972,7 +1972,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.web_search import inspect_site, provider_has_native_search, tavily_search
 
         # 1. Version, brand, CLI command name, CHANGELOG.md & install.ps1
-        self.assertEqual(__version__, "4.0.1")
+        self.assertEqual(__version__, "4.0.2")
         self.assertEqual(__app_name__, "DysFunction")
         self.assertEqual(__cli_name__, "dysfunc")
         self.assertEqual(__author__, "SimplStudios")
@@ -2190,7 +2190,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.utils import sanitize_filename
 
         # 1. Version bump, removed sweep/ytdlp/dl commands, docs & trust notice
-        self.assertEqual(__version__, "4.0.1")
+        self.assertEqual(__version__, "4.0.2")
         self.assertIn("go", SUBCOMMANDS)
         self.assertNotIn("sweep", SUBCOMMANDS)
         self.assertNotIn("ytdlp", SUBCOMMANDS)
@@ -2312,7 +2312,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
         from dysfunc_cli.memory import format_memory_context
 
-        self.assertEqual(__version__, "4.0.1")
+        self.assertEqual(__version__, "4.0.2")
         cfg = DysFuncConfig(
             default_workspace=str(self.tmp),
             permissions=AIPermissions(open=True, read=True, write=True, admin=False),
@@ -2328,11 +2328,11 @@ class DysFuncTests(unittest.TestCase):
         # 2. AI can read changelog & tutorial
         r_cl, _ = execute_tool("read_docs", {"doc": "changelog", "max_lines": 40}, cfg)
         self.assertTrue(r_cl["ok"], r_cl)
-        self.assertIn("v4.0.1", r_cl["content"])
+        self.assertIn("v4.0.2", r_cl["content"])
 
         r_tut, _ = execute_tool("read_docs", {"doc": "tutorial", "max_lines": 20}, cfg)
         self.assertTrue(r_tut["ok"], r_tut)
-        self.assertIn("4.0.1", r_tut["content"])
+        self.assertIn("4.0.2", r_tut["content"])
 
         # 3. AI reading README gets disclaimer/trust footer stripped
         r_rm, _ = execute_tool("read_docs", {"doc": "readme", "max_lines": 200}, cfg)
@@ -2446,7 +2446,7 @@ class DysFuncTests(unittest.TestCase):
         )
 
         # 1. Version & registry check
-        self.assertEqual(__version__, "4.0.1")
+        self.assertEqual(__version__, "4.0.2")
         self.assertIn("cloudflare", BUILTIN_PROVIDERS)
         self.assertIn("cloudflare", DEFAULT_PROVIDER_ORDER)
         self.assertEqual(BUILTIN_PROVIDERS["cloudflare"]["env_key"], "CLOUDFLARE_API_TOKEN")
@@ -2831,17 +2831,22 @@ class DysFuncTests(unittest.TestCase):
             self.assertEqual(seen_auth, ["Bearer cfut_bad_000", "Bearer cfut_good_999"])
             self.assertEqual(cfg.active_key_index["cloudflare"], 1)
 
-            # 6. First-turn prompt requires read_preferences() and read_memory() once before replying, then clears on turn 2
+            # 6. First-turn casual greeting completes in 1 single API call with zero forced boot tool round-trips,
+            #    while inlining custom user notes (or 0 extra chars on defaults) and exposing read_preferences/read_memory on demand.
             sp = build_system_prompt(cfg, self.tmp)
-            self.assertIn("read_preferences()", sp)
-            self.assertIn("read_memory()", sp)
-            self.assertIn("FIRST CHAT TURN", sp)
+            self.assertIn("PREFERENCES.md", sp)
+            self.assertIn("update_preferences", sp)
+            self.assertIn("MEMORY.md", sp)
+            self.assertIn("update_memory", sp)
+            self.assertNotIn("FIRST CHAT TURN", sp)
 
             cfg.set_model_for("cloudflare", "@cf/meta/llama-3.1-8b-instruct")
             oai_msgs: list[dict[str, object]] = []
             seen_system_prompts: list[str] = []
+            seen_payloads_cf: list[dict[str, object]] = []
 
             def fake_post(url: str, headers: dict[str, str], payload: dict[str, object], timeout: float) -> dict[str, object]:
+                seen_payloads_cf.append(dict(payload))
                 msgs = payload.get("messages", [])
                 if isinstance(msgs, list) and msgs:
                     seen_system_prompts.append(str(msgs[0].get("content", "")))
@@ -2849,9 +2854,11 @@ class DysFuncTests(unittest.TestCase):
 
             with redirect_stdout(io.StringIO()):
                 run_ai_turn(cfg, self.tmp, "hey", [], [], Style(enabled=False), http_post=fake_post, openai_messages=oai_msgs)
-                run_ai_turn(cfg, self.tmp, "next", [], [], Style(enabled=False), http_post=fake_post, openai_messages=oai_msgs)
-            self.assertIn("FIRST TURN REQUIREMENT", seen_system_prompts[0])
-            self.assertNotIn("FIRST TURN REQUIREMENT", seen_system_prompts[1])
+                run_ai_turn(cfg, self.tmp, "check this folder", [], [], Style(enabled=False), http_post=fake_post, openai_messages=oai_msgs)
+            self.assertEqual(len(seen_payloads_cf), 2)
+            self.assertNotIn("FIRST TURN REQUIREMENT", seen_system_prompts[0])
+            self.assertNotIn("tools", seen_payloads_cf[0])
+            self.assertIn("tools", seen_payloads_cf[1])
 
             # 7. Stale token-shaped saved IDs are ignored in requests, keys_for cleans Bearer, and run_ai_turn rotates past 401
             cfg_stale = DysFuncConfig(
@@ -2912,7 +2919,7 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.ai_tools import execute_tool, format_tool_call_preview
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
 
-        self.assertEqual(__version__, "4.0.1")
+        self.assertEqual(__version__, "4.0.2")
 
         # 1. Ultra-lean per-call overhead vs old 30,000-char baseline
         cfg_def = DysFuncConfig(
@@ -2920,26 +2927,26 @@ class DysFuncTests(unittest.TestCase):
             default_workspace=str(self.tmp),
             permissions=AIPermissions(open=True, read=True, write=True, admin=False),
         )
-        excl_boot = _excluded_tools_for_cfg(cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="hey", is_boot_turn=True)
+        excl_boot = _excluded_tools_for_cfg(cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="check this folder", is_boot_turn=False)
         active_boot = set(_ALL_TOOL_NAMES) - excl_boot
         sp_boot = build_system_prompt(cfg_def, self.tmp, include_memory=False, active_tool_names=active_boot)
         tools_boot_oa = build_openai_tools(excl_boot)
         tools_boot_co = build_cohere_tools(excl_boot)
         tools_boot_ge = build_gemini_tools(excl_boot)
         tot_boot = len(sp_boot) + len(json.dumps(tools_boot_oa, separators=(",", ":")))
-        self.assertLess(tot_boot, 3500, f"Expected ultra-lean boot turn vs 30k baseline, got {tot_boot}")
+        self.assertLess(tot_boot, 4200, f"Expected ultra-lean task turn vs 30k baseline, got {tot_boot}")
         self.assertEqual(len(tools_boot_oa), len(tools_boot_co))
         self.assertEqual(len(tools_boot_oa), len(tools_boot_ge[0]["functionDeclarations"]))
 
-        # Follow-up casual chat drops boot schemas once read -> only run_tool remains active
+        # Casual chat with no active task keeps only run_tool when _excluded_tools_for_cfg is called directly
         excl_t2 = _excluded_tools_for_cfg(
-            cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="hey", history_tools={"read_preferences", "read_memory"}, is_boot_turn=False
+            cfg_def, "@cf/meta/llama-3.1-8b-instruct", user_text="", history_tools={"read_preferences", "read_memory"}, is_boot_turn=False
         )
         active_t2 = set(_ALL_TOOL_NAMES) - excl_t2
         sp_t2 = build_system_prompt(cfg_def, self.tmp, include_memory=False, active_tool_names=active_t2)
         tools_t2 = build_openai_tools(excl_t2)
         tot_t2 = len(sp_t2) + len(json.dumps(tools_t2, separators=(",", ":")))
-        self.assertLess(tot_t2, 2600, f"Expected ultra-lean follow-up chat vs 30k baseline, got {tot_t2}")
+        self.assertLess(tot_t2, 2600, f"Expected ultra-lean idle turn vs 30k baseline, got {tot_t2}")
         self.assertEqual([t["function"]["name"] for t in tools_t2], ["run_tool"])
 
         # Empty required arrays stripped
@@ -3085,11 +3092,6 @@ class DysFuncTests(unittest.TestCase):
 
         def fake_post_c(url, headers, payload, timeout):
             seen_p.append(copy.deepcopy(payload))
-            if len(seen_p) == 1:
-                return {"choices": [{"message": {"role": "assistant", "tool_calls": [
-                    {"id": "p1", "type": "function", "function": {"name": "read_preferences", "arguments": "{}"}},
-                    {"id": "m1", "type": "function", "function": {"name": "read_memory", "arguments": "{}"}},
-                ]}}]}
             return {"choices": [{"message": {"role": "assistant", "content": "Hey!"}}]}
 
         oai_c: list[dict] = []
@@ -3102,13 +3104,15 @@ class DysFuncTests(unittest.TestCase):
             c = p["messages"][0]["content"]
             return c[0]["text"] if isinstance(c, list) else str(c)
 
-        boot_tot = len(_sys_txt(seen_p[0])) + len(json.dumps(seen_p[0].get("tools", []), separators=(",", ":")))
-        self.assertLess(boot_tot, 900, f"Expected tiny casual boot turn, got {boot_tot}")
-        self.assertIn("FIRST TURN REQUIREMENT", _sys_txt(seen_p[0]))
-        self.assertNotIn("tools", seen_p[2])
-        self.assertLess(len(_sys_txt(seen_p[2])), 300)
-        self.assertIn("tools", seen_p[3])
-        self.assertIn("Exact Tool-Calling Reference", _sys_txt(seen_p[3]))
+        # Casual Turn 1 + Turn 2 take 1 call each with NO tools and tiny prompt!
+        self.assertEqual(len(seen_p), 3)
+        self.assertNotIn("tools", seen_p[0])
+        self.assertLess(len(_sys_txt(seen_p[0])), 300)
+        self.assertNotIn("FIRST TURN REQUIREMENT", _sys_txt(seen_p[0]))
+        self.assertNotIn("tools", seen_p[1])
+        self.assertLess(len(_sys_txt(seen_p[1])), 300)
+        self.assertIn("tools", seen_p[2])
+        self.assertIn("Exact Tool-Calling Reference", _sys_txt(seen_p[2]))
 
     def test_v389_efficiency_coach_eco_mode_slash_guard_history_and_bans(self) -> None:
         import copy
@@ -3451,22 +3455,24 @@ class DysFuncTests(unittest.TestCase):
         from dysfunc_cli.ai_providers import build_openai_tools
         from dysfunc_cli.config import AIPermissions, DysFuncConfig
 
-        self.assertEqual(__version__, "4.0.1")
+        self.assertEqual(__version__, "4.0.2")
         cfg = DysFuncConfig(
             provider="groq",
             default_workspace=str(self.tmp),
             cost_efficient_mode=False,
             permissions=AIPermissions(open=True, read=True, write=True, admin=False),
         )
-        # Focused Normal-mode pack: "check my music folder" loads only relevant read/overview tools (<=6)
-        excl = _excluded_tools_for_cfg(cfg, "openai/gpt-oss-120b", "check my music folder", is_boot_turn=True)
+        # Focused Normal-mode pack: "check my music folder" keeps core navigation/overview + music_audit (<=9)
+        excl = _excluded_tools_for_cfg(cfg, "openai/gpt-oss-120b", "check my music folder", is_boot_turn=False)
         active = set(_ALL_TOOL_NAMES) - excl
-        self.assertLessEqual(len(active), 6, f"Expected focused pack, got {sorted(active)}")
+        self.assertLessEqual(len(active), 9, f"Expected focused pack + core nav, got {sorted(active)}")
         self.assertIn("music_audit", active)
+        self.assertIn("discover_drives", active)
         self.assertIn("folder_tree", active)
+        self.assertIn("scan_directory", active)
         self.assertIn("list_directory", active)
         self.assertIn("run_tool", active)
-        self.assertLess(len(json.dumps(build_openai_tools(excl), separators=(",", ":"))), 1600)
+        self.assertLess(len(json.dumps(build_openai_tools(excl), separators=(",", ":"))), 2400)
         # Write tools remain available when explicitly asked
         excl_w = _excluded_tools_for_cfg(cfg, "openai/gpt-oss-120b", "organize my music folder and make a playlist", is_boot_turn=False)
         active_w = set(_ALL_TOOL_NAMES) - excl_w
@@ -3747,7 +3753,7 @@ class DysFuncTests(unittest.TestCase):
             strip_default_boilerplate,
         )
 
-        self.assertEqual(__version__, "4.0.1")
+        self.assertEqual(__version__, "4.0.2")
 
         # 1. Default boilerplate stripping preserves custom notes/preferences cleanly
         self.assertEqual(strip_default_boilerplate(DEFAULT_PREFERENCES_TEMPLATE), "")
@@ -3798,7 +3804,8 @@ class DysFuncTests(unittest.TestCase):
             permissions=AIPermissions(open=False, read=True, write=False, admin=False),
         )
         sp_perm = build_system_prompt(cfg_perm, self.tmp, include_memory=False)
-        self.assertIn("Cheat-sheet(run_tool):", sp_perm)
+        self.assertIn("Core schemas: read_file.", sp_perm)
+        self.assertIn("Helpers (ONLY call via run_tool(name,args)", sp_perm)
         self.assertNotIn("More via `run_tool`", sp_perm)
         self.assertNotIn("write_file", sp_perm)
         self.assertNotIn("run_shell_command", sp_perm)
@@ -3972,6 +3979,575 @@ class DysFuncTests(unittest.TestCase):
             self.assertEqual(ge_hist[1]["parts"][0]["thoughtSignature"], "SIG_KEEP")
         finally:
             reset_provider_compat_caches()
+
+    def test_v401_mp3_player_core_tools_cohere_422_recovery_and_install_readme(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from dysfunc_cli.ai_agent import _ALL_TOOL_NAMES, _excluded_tools_for_cfg, run_ai_turn
+        from dysfunc_cli.ai_providers import ProviderError
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+
+        # 1. MP3 player prompts in Normal Mode always receive core navigation/inspection + music_audit schemas
+        cfg_norm = DysFuncConfig(
+            provider="groq",
+            api_keys={"groq": ["gsk_test"]},
+            models={"groq": "openai/gpt-oss-120b"},
+            default_workspace=str(self.tmp),
+            cost_efficient_mode=False,
+            permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+        )
+        for prompt in (
+            "dude! lets check my MP3 Player, see what's up with it!",
+            "can you check my mp3 player",
+        ):
+            active = set(_ALL_TOOL_NAMES) - _excluded_tools_for_cfg(cfg_norm, "openai/gpt-oss-120b", prompt)
+            for req in ("discover_drives", "folder_tree", "scan_directory", "list_directory", "find_files", "read_file", "music_audit", "run_tool"):
+                self.assertIn(req, active, f"Missing {req} for {prompt!r}")
+
+        # 2. Cohere HTTP 422 HALLUCINATED_ALL_TOOL_CALLS auto-recovers silently by widening to permitted tools (never banned ones)
+        cfg_co = DysFuncConfig(
+            provider="cohere",
+            api_keys={"cohere": ["co_k"]},
+            models={"cohere": "command-a-plus-05-2026"},
+            default_workspace=str(self.tmp),
+            cost_efficient_mode=False,
+            permissions=AIPermissions(open=True, read=True, write=False, admin=False),
+        )
+        co_payloads: list[dict] = []
+
+        def fake_co_422(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+            co_payloads.append(payload)
+            if len(co_payloads) == 1:
+                raise ProviderError(
+                    'HTTP 422: {"id":"123","message":"invalid request: tool calls must be valid - HALLUCINATED_ALL_TOOL_CALLS"}',
+                    status_code=422,
+                    category="bad_request",
+                )
+            return {"message": {"content": [{"type": "text", "text": "Recovered cleanly!"}]}}
+
+        co_hist: list[dict] = []
+        with redirect_stdout(io.StringIO()):
+            reply, _ = run_ai_turn(
+                cfg_co,
+                self.tmp,
+                "check my mp3 player and sort ideas",
+                co_hist,
+                [],
+                Style(enabled=False),
+                http_post=fake_co_422,
+            )
+        self.assertEqual(reply, "Recovered cleanly!")
+        self.assertEqual(len(co_payloads), 2)
+        widened_names = {t["function"]["name"] for t in co_payloads[1]["tools"]}
+        self.assertIn("discover_drives", widened_names)
+        self.assertNotIn("write_file", widened_names)
+        self.assertNotIn("run_shell_command", widened_names)
+
+        # 3. Unrecoverable Round-0 error cleanly rolls back dangling user message so history has no duplicate user turns
+        def fake_co_always_fail(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+            raise ProviderError("HTTP 503: overloaded", status_code=503, category="server_outage")
+
+        err_hist: list[dict] = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": [{"type": "text", "text": "hello"}]},
+        ]
+        with self.assertRaises(ProviderError), redirect_stdout(io.StringIO()):
+            run_ai_turn(
+                cfg_co,
+                self.tmp,
+                "this failed mid-turn",
+                err_hist,
+                [],
+                Style(enabled=False),
+                http_post=fake_co_always_fail,
+            )
+        self.assertEqual(len(err_hist), 3)
+        self.assertEqual(err_hist[-1]["role"], "assistant")
+
+        # 4. Installers copy README.md alongside CHANGELOG.md so read_docs(doc="readme") works on installed setups
+        root = Path(__file__).resolve().parent.parent
+        self.assertIn("README.md", (root / "install.sh").read_text(encoding="utf-8"))
+        self.assertIn("README.md", (root / "install.ps1").read_text(encoding="utf-8"))
+
+
+    def test_v402_groq_429_billing_url_retry_after_header_wrap_and_macos_custom_providers(self) -> None:
+        from unittest.mock import patch
+
+        from dysfunc_cli import __version__
+        from dysfunc_cli.ai_agent import build_system_prompt
+        from dysfunc_cli.ai_providers import QuotaExhaustedError, RateLimitError, _classify_http_error, _parse_retry_after
+        from dysfunc_cli.ascii_art import Style, render_section_header
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+        from dysfunc_cli.custom_providers import _get_config_dir
+
+        self.assertEqual(__version__, "4.0.2")
+
+        # 1. Groq HTTP 429 containing ".../settings/billing" upsell URL MUST classify as RateLimitError (NOT QuotaExhaustedError)
+        groq_429_body = (
+            '{"error":{"message":"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_123` '
+            'on tokens per minute (TPM): Limit 8000, Used 7900, Requested 1500. Please try again in 4.35s. '
+            'Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing",'
+            '"type":"tokens","code":"rate_limit_exceeded"}}'
+        )
+        err = _classify_http_error(429, groq_429_body, "Too Many Requests")
+        self.assertIsInstance(err, RateLimitError)
+        self.assertNotIsInstance(err, QuotaExhaustedError)
+        self.assertEqual(err.category, "rate_limited")
+        self.assertAlmostEqual(err.retry_after or 0.0, 4.35, places=2)
+        self.assertIn("~4 seconds", err.suggestion)
+
+        # Retry-After header & ms/min+sec formats
+        self.assertAlmostEqual(_parse_retry_after("", headers={"Retry-After": "12"}) or 0.0, 12.0, places=2)
+        self.assertAlmostEqual(_parse_retry_after("Please try again in 890ms.") or 0.0, 0.89, places=2)
+        self.assertAlmostEqual(_parse_retry_after("Please try again in 1m12.5s.") or 0.0, 72.5, places=2)
+
+        # HTTP 402 still classifies as QuotaExhaustedError
+        self.assertIsInstance(_classify_http_error(402, "insufficient credits", "Payment Required"), QuotaExhaustedError)
+
+        # 2. render_section_header wraps long subtitles cleanly instead of slicing "(DANGEROUS!)" mid-word
+        long_sub = "Groq/openai/gpt-oss-120b · Open=ON, Read=ON, Write=ON, Admin=ON (DANGEROUS!)"
+        rendered = render_section_header(Style(enabled=False), "DysFunction AI · by SimplStudios", long_sub)
+        self.assertIn("(DANGEROUS!)", rendered)
+        self.assertNotIn("Admin=ON (D │", rendered)
+        lines = [ln for ln in rendered.splitlines() if ln.strip()]
+        box_widths = {len(ln) for ln in lines}
+        self.assertEqual(len(box_widths), 1, f"Unaligned box lines: {lines}")
+
+        # 3. System prompt reference header explicitly reminds models to call unlisted tools via run_tool
+        cfg = DysFuncConfig(
+            provider="cohere",
+            default_workspace=str(self.tmp),
+            cost_efficient_mode=False,
+            permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+        )
+        sp = build_system_prompt(cfg, self.tmp, include_memory=False)
+        self.assertIn("call via run_tool(name,args) if not in schemas", sp)
+
+        # 4. custom_providers._get_config_dir() matches config.get_config_dir() on fresh macOS installs
+        fake_home = self.tmp / "mac_home"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            with (
+                patch("dysfunc_cli.custom_providers.is_windows", return_value=False),
+                patch("dysfunc_cli.custom_providers.is_macos", return_value=True),
+                patch("dysfunc_cli.custom_providers.get_real_user_info", return_value=("u", fake_home, 501)),
+            ):
+                expected_mac = fake_home / "Library" / "Application Support" / "dysfunc"
+                self.assertEqual(_get_config_dir(), expected_mac)
+
+    def test_v402_undo_reminder_multi_edit_merge_and_end_to_end_flows(self) -> None:
+        import ast
+        import io
+        import json
+        import subprocess
+        import sys
+        import urllib.error
+        import zipfile
+        from contextlib import redirect_stdout
+        from email.message import Message
+        from unittest.mock import patch
+
+        from dysfunc_cli.ai_agent import run_ai_session, run_ai_turn
+        from dysfunc_cli.ai_providers import ProviderError, RateLimitError, default_http_post
+        from dysfunc_cli.ai_tools import execute_tool
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+        from dysfunc_cli.undo import UndoLog, redo_last_undo, rollback_last_run
+
+        root_repo = Path(__file__).resolve().parent.parent
+        dysfunc_bin = str(root_repo / "dysfunc")
+
+        # 1. Zero Python 3.8-3.11 incompatible backslashes inside f-string expressions
+        for py in sorted((root_repo / "dysfunc_cli").rglob("*.py")) + [root_repo / "dysfunc"]:
+            src = py.read_text(encoding="utf-8")
+            src_lines = src.splitlines()
+            tree = ast.parse(src, filename=str(py))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.JoinedStr):
+                    for val in node.values:
+                        if isinstance(val, ast.FormattedValue):
+                            v = val.value
+                            l1, l2 = getattr(v, "lineno", 0), getattr(v, "end_lineno", 0)
+                            c1, c2 = getattr(v, "col_offset", 0), getattr(v, "end_col_offset", 0)
+                            if l1 and l2 and l1 == l2:
+                                seg = src_lines[l1 - 1].encode("utf-8")[c1:c2].decode("utf-8", errors="ignore")
+                            elif l1 and l2:
+                                seg = "\n".join(src_lines[l1 - 1 : l2])
+                            else:
+                                seg = ""
+                            self.assertNotIn("\\", seg, f"Python <3.12 f-string backslash in {py}:{l1}: {seg}")
+
+        old_cfg = os.environ.get("DYSFUNC_CONFIG_DIR")
+        os.environ["DYSFUNC_CONFIG_DIR"] = str(self.tmp / "cfg_e2e_v402")
+        try:
+            ws = self.tmp / "ws_e2e"
+            ws.mkdir()
+            existing = ws / "notes.txt"
+            existing.write_text("original line\n", encoding="utf-8")
+            trash_me = ws / "old.tmp"
+            trash_me.write_text("bye", encoding="utf-8")
+            empty_sub = ws / "empty_dir"
+            empty_sub.mkdir()
+            music_dir = ws / "songs"
+            music_dir.mkdir()
+            (music_dir / "01_track.mp3").write_bytes(b"ID3" + b"\x00" * 64)
+            (music_dir / "02_track.mp3").write_bytes(b"ID3" + b"\x00" * 64)
+
+            cfg = DysFuncConfig(
+                provider="groq",
+                models={"groq": "openai/gpt-oss-120b"},
+                api_keys={"groq": ["gsk_fake"]},
+                default_workspace=str(ws),
+                permissions=AIPermissions(open=True, read=True, write=True, admin=True),
+                cost_efficient_mode=False,
+            )
+
+            # 2. Multi-edit AI turn merges all 5 mutations, prints exact undo commands, and REAL subprocess undo/redo restores everything
+            step = {"i": 0}
+
+            def fake_groq(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                step["i"] += 1
+                if step["i"] == 1:
+                    return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+                        {"id": "c1", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": str(ws / "new1.txt"), "content": "hello"})}},
+                        {"id": "c2", "type": "function", "function": {"name": "edit_file", "arguments": json.dumps({"path": str(existing), "old_text": "original", "new_text": "updated"})}},
+                        {"id": "c3", "type": "function", "function": {"name": "delete_files", "arguments": json.dumps({"paths": [str(trash_me)], "root": str(ws)})}},
+                    ]}}]}
+                if step["i"] == 2:
+                    return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+                        {"id": "c4", "type": "function", "function": {"name": "prune_empty_dirs", "arguments": json.dumps({"path": str(ws)})}},
+                        {"id": "c5", "type": "function", "function": {"name": "create_playlist", "arguments": json.dumps({"path": str(ws)})}},
+                    ]}}]}
+                return {"choices": [{"message": {"role": "assistant", "content": "Done!"}}]}
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                run_ai_turn(cfg, ws, "write edit and clean my folder", [], [], Style(enabled=False), http_post=fake_groq, openai_messages=[])
+            out = buf.getvalue()
+            self.assertIn("Saved 5 undoable changes", out)
+            self.assertIn("/undo", out)
+            self.assertIn(f'dysfunc undo "{ws.resolve()}"', out)
+
+            r_undo = subprocess.run([sys.executable, dysfunc_bin, "undo", str(ws), "-y"], capture_output=True, text=True, env={**os.environ, "NO_COLOR": "1"})
+            self.assertEqual(r_undo.returncode, 0, r_undo.stderr)
+            self.assertFalse((ws / "new1.txt").exists())
+            self.assertEqual(existing.read_text(encoding="utf-8"), "original line\n")
+            self.assertTrue(trash_me.exists())
+            self.assertTrue(empty_sub.exists())
+            self.assertFalse((music_dir / "playlist.m3u").exists())
+
+            r_redo = subprocess.run([sys.executable, dysfunc_bin, "redo", str(ws), "-y"], capture_output=True, text=True, env={**os.environ, "NO_COLOR": "1"})
+            self.assertEqual(r_redo.returncode, 0, r_redo.stderr)
+            self.assertTrue((ws / "new1.txt").exists())
+            self.assertEqual(existing.read_text(encoding="utf-8"), "updated line\n")
+            self.assertFalse(trash_me.exists())
+            self.assertFalse(empty_sub.exists())
+            self.assertTrue((music_dir / "playlist.m3u").exists())
+
+            # 3. Same-file create -> edit -> patch merges cleanly and rolls back LIFO to absent, then redoes
+            seq_roots: set[Path] = set()
+            r1, _ = execute_tool("write_file", {"path": str(ws / "seq.txt"), "content": "v1"}, cfg, undo_merge_roots=seq_roots)
+            r2, _ = execute_tool("edit_file", {"path": str(ws / "seq.txt"), "old_text": "v1", "new_text": "v2"}, cfg, undo_merge_roots=seq_roots)
+            r3, _ = execute_tool("patch_file", {"path": str(ws / "seq.txt"), "append": " v3"}, cfg, undo_merge_roots=seq_roots)
+            self.assertEqual((r1["undo_count"], r2["undo_count"], r3["undo_count"]), (1, 2, 3))
+            self.assertEqual(rollback_last_run(ws).restored, 3)
+            self.assertFalse((ws / "seq.txt").exists())
+            self.assertEqual(redo_last_undo(ws).restored, 3)
+            self.assertEqual((ws / "seq.txt").read_text(encoding="utf-8"), "v2 v3")
+
+            # 4. extract_archive records undo receipt and blocks zip-slip
+            zpath = self.tmp / "pack.zip"
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("from_zip.txt", "unzipped!")
+            ext_dir = self.tmp / "ext_undo"
+            r_ex, _ = execute_tool("extract_archive", {"archive_path": str(zpath), "dest_dir": str(ext_dir)}, cfg)
+            self.assertTrue(r_ex["ok"])
+            self.assertEqual(r_ex.get("undo_root"), str(ext_dir.resolve()))
+            self.assertEqual(rollback_last_run(ext_dir).restored, 1)
+            self.assertFalse((ext_dir / "from_zip.txt").exists())
+
+            # 5. Mid-turn HTTP 429 AFTER editing files still prints undo reminder & parses Retry-After
+            class _FakeResp:
+                def __init__(self, obj: dict) -> None:
+                    self._b = json.dumps(obj).encode("utf-8")
+
+                def read(self) -> bytes:
+                    return self._b
+
+                def __enter__(self) -> "_FakeResp":
+                    return self
+
+                def __exit__(self, *a: object) -> bool:
+                    return False
+
+            p_step = {"i": 0}
+
+            def fake_urlopen_429(req: object, timeout: float = 90.0) -> _FakeResp:
+                p_step["i"] += 1
+                if p_step["i"] == 1:
+                    return _FakeResp({"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+                        {"id": "p1", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": str(ws / "partial.txt"), "content": "saved"})}}
+                    ]}}]})
+                hdrs = Message()
+                hdrs["Retry-After"] = "6"
+                body = b'{"error":{"message":"Rate limit reached on tokens per minute. Please try again in 6.2s. Upgrade at https://console.groq.com/settings/billing","code":"rate_limit_exceeded"}}'
+                raise urllib.error.HTTPError(getattr(req, "full_url", "https://api.groq.com"), 429, "Too Many Requests", hdrs, io.BytesIO(body))
+
+            buf_p = io.StringIO()
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen_429), redirect_stdout(buf_p):
+                with self.assertRaises(RateLimitError) as cm:
+                    run_ai_turn(cfg, ws, "write partial.txt", [], [], Style(enabled=False), http_post=default_http_post, openai_messages=[])
+            self.assertEqual(cm.exception.retry_after, 6.0)
+            self.assertIn("Saved 1 undoable change", buf_p.getvalue())
+
+            # 6. Permanent delete warns honestly ("cannot be undone")
+            perm_f = ws / "perm_bye.txt"
+            perm_f.write_text("gone", encoding="utf-8")
+            pd_step = {"i": 0}
+
+            def fake_perm(url: str, headers: dict, payload: dict, timeout: float) -> dict:
+                pd_step["i"] += 1
+                if pd_step["i"] == 1:
+                    return {"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [
+                        {"id": "d1", "type": "function", "function": {"name": "delete_files", "arguments": json.dumps({"paths": [str(perm_f)], "permanent": True})}}
+                    ]}}]}
+                return {"choices": [{"message": {"role": "assistant", "content": "Deleted."}}]}
+
+            buf_pd = io.StringIO()
+            with redirect_stdout(buf_pd):
+                run_ai_turn(cfg, ws, "permanently delete perm_bye.txt", [], [], Style(enabled=False), http_post=fake_perm, openai_messages=[])
+            self.assertIn("cannot be undone", buf_pd.getvalue())
+            self.assertNotIn("undoable change", buf_pd.getvalue())
+
+            # 7. Interactive run_ai_session /undo & /redo target USB outside cwd after Cohere 422 recovery
+            usb = self.tmp / "usb_drive"
+            usb.mkdir()
+            cfg_co = DysFuncConfig(
+                provider="cohere",
+                models={"cohere": "command-a-plus-05-2026"},
+                api_keys={"cohere": ["co-fake"]},
+                default_workspace=str(ws),
+                permissions=AIPermissions(open=True, read=True, write=True, admin=False),
+            )
+            co_step = {"i": 0}
+
+            def fake_co_url(req: object, timeout: float = 90.0) -> _FakeResp:
+                co_step["i"] += 1
+                if co_step["i"] == 1:
+                    raise urllib.error.HTTPError(getattr(req, "full_url", "https://api.cohere.com"), 422, "Unprocessable Entity", Message(), io.BytesIO(b'{"message":"model hallucinated all tool calls"}'))
+                if co_step["i"] == 2:
+                    return _FakeResp({"message": {"role": "assistant", "tool_calls": [
+                        {"id": "t1", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"path": str(usb / "notes.txt"), "content": "mp3"})}}
+                    ]}})
+                return _FakeResp({"message": {"role": "assistant", "content": [{"type": "text", "text": "Saved!"}]}})
+
+            inputs = iter([f"save notes.txt in {usb}", "/undo", "/redo", "/end_convo"])
+            buf_s = io.StringIO()
+            with (
+                patch("dysfunc_cli.ai_agent.load_config", return_value=cfg_co),
+                patch("dysfunc_cli.ai_agent.ensure_ai_ready", return_value=True),
+                patch("dysfunc_cli.ai_agent.confirm", return_value=True),
+                patch("dysfunc_cli.ai_agent._read_chat_input", side_effect=lambda _: next(inputs)),
+                patch("urllib.request.urlopen", side_effect=fake_co_url),
+                redirect_stdout(buf_s),
+            ):
+                self.assertEqual(run_ai_session(Style(enabled=False), target_path=ws), 0)
+            self.assertIn(f"Undid 1 item(s) in {usb.resolve()}", buf_s.getvalue())
+            self.assertIn(f"Redid 1 item(s) in {usb.resolve()}", buf_s.getvalue())
+            self.assertTrue((usb / "notes.txt").exists())
+
+            # 8. Manual Mode UndoLog.save() default does NOT merge existing manifests
+            man = self.tmp / "manual_undo"
+            man.mkdir()
+            u1 = UndoLog(root=man)
+            u1.record_create(man / "a.txt", 1)
+            u1.save(retention_days=3)
+            u2 = UndoLog(root=man)
+            u2.record_create(man / "b.txt", 1)
+            u2.save(retention_days=3)
+            data_m = json.loads((man / ".dysfunc-undo.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(data_m["actions"]), 1)
+            self.assertTrue(data_m["actions"][0]["dst"].endswith("b.txt"))
+        finally:
+            if old_cfg is None:
+                os.environ.pop("DYSFUNC_CONFIG_DIR", None)
+            else:
+                os.environ["DYSFUNC_CONFIG_DIR"] = old_cfg
+
+
+    def test_v402_ai_command_anti_hallucination_guards(self) -> None:
+        import io
+        import json
+        import re
+        import subprocess
+        import sys
+        from contextlib import redirect_stdout
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from dysfunc_cli.ai_agent import (
+            _KNOWN_SLASH_COMMANDS,
+            _find_fake_commands_in_reply,
+            build_system_prompt,
+            run_ai_session,
+            run_ai_turn,
+        )
+        from dysfunc_cli.ai_providers import AIResponse
+        from dysfunc_cli.ai_tools import ECO_PRUNED_TOOLS, execute_tool
+        from dysfunc_cli.ascii_art import Style
+        from dysfunc_cli.commands import SUBCOMMANDS
+        from dysfunc_cli.config import AIPermissions, DysFuncConfig
+
+        # 1. Zero drift between handled slash commands in run_ai_session and _KNOWN_SLASH_COMMANDS
+        ai_src = Path("dysfunc_cli/ai_agent.py").read_text(encoding="utf-8")
+        sec = ai_src[ai_src.find("def run_ai_session"):]
+        handled: set[str] = set()
+        for line in sec.splitlines():
+            if "cmd ==" in line or "cmd in (" in line:
+                handled.update(re.findall(r'"(/[a-z_]+)"', line))
+        self.assertEqual(handled, set(_KNOWN_SLASH_COMMANDS))
+
+        # 2. Zero invalid `dysfunc <subcmd>` references across code & docs
+        valid_sub = set(SUBCOMMANDS.keys()) | {"manual", "wizard"}
+        for doc_p in ("dysfunc_cli/ai_agent.py", "dysfunc_cli/ai_skills.py", "dysfunc_cli/ai_tools.py", "docs/AI_GUIDE.md", "docs/TUTORIAL.md", "README.md"):
+            txt = Path(doc_p).read_text(encoding="utf-8")
+            for m in re.finditer(r"`dysfunc\s+([a-z][a-z0-9_-]*)(?:\s[^`]*)?`", txt):
+                self.assertIn(m.group(1), valid_sub, f"Invalid CLI ref {m.group(0)} in {doc_p}")
+
+        # 3. Direct & run_tool hallucinated tool calls return ok=False + permission-safe did_you_mean
+        cfg_full = DysFuncConfig(
+            provider="groq",
+            api_keys={"groq": ["g1"]},
+            models={"groq": "openai/gpt-oss-120b"},
+            permissions=AIPermissions(open=True, read=True, write=True, admin=True),
+        )
+        r_ren, _ = execute_tool("rename_file", {"src": "a", "dst": "b"}, cfg_full)
+        self.assertFalse(r_ren["ok"])
+        self.assertIn("move_or_copy", r_ren["did_you_mean"])
+        self.assertIn("list_directory", r_ren["available"])
+
+        r_bash, _ = execute_tool("bash", {"command": "echo hi"}, cfg_full)
+        self.assertFalse(r_bash["ok"])
+        self.assertIn("run_shell_command", r_bash["did_you_mean"])
+
+        r_rt_ls, _ = execute_tool("run_tool", {"name": "list_files", "args": {}}, cfg_full)
+        self.assertFalse(r_rt_ls["ok"])
+        self.assertIn("list_directory", r_rt_ls["did_you_mean"])
+
+        # Strict permission filtering: NEVER suggest OFF-permission tools
+        cfg_ro = DysFuncConfig(
+            provider="groq",
+            api_keys={"groq": ["g1"]},
+            models={"groq": "openai/gpt-oss-120b"},
+            permissions=AIPermissions(open=False, read=True, write=False, admin=False),
+        )
+        r_ro_bash, _ = execute_tool("bash", {"command": "ls"}, cfg_ro)
+        self.assertFalse(r_ro_bash["ok"])
+        self.assertNotIn("run_shell_command", r_ro_bash.get("did_you_mean", []))
+        self.assertNotIn("run_shell_command", r_ro_bash["available"])
+        r_ro_del, _ = execute_tool("run_tool", {"name": "delete_folder", "args": {}}, cfg_ro)
+        self.assertFalse(r_ro_del["ok"])
+        self.assertNotIn("delete_files", r_ro_del.get("did_you_mean", []))
+
+        # Eco mode filtering: NEVER suggest Eco-pruned tools
+        cfg_eco = DysFuncConfig(
+            provider="groq",
+            api_keys={"groq": ["g1"]},
+            models={"groq": "openai/gpt-oss-120b"},
+            cost_efficient_mode=True,
+            permissions=AIPermissions(open=True, read=True, write=True, admin=True),
+        )
+        r_eco_du, _ = execute_tool("run_tool", {"name": "diff_file", "args": {}}, cfg_eco)
+        self.assertFalse(r_eco_du["ok"])
+        for p_tool in ECO_PRUNED_TOOLS:
+            self.assertNotIn(p_tool, r_eco_du["available"])
+            self.assertNotIn(p_tool, r_eco_du.get("did_you_mean", []))
+
+        # 4. System prompt grounds against invented commands and Eco stays well under 1650 chars
+        sp_n = build_system_prompt(cfg_full, self.tmp, include_memory=False)
+        sp_e = build_system_prompt(cfg_eco, self.tmp, include_memory=False)
+        self.assertIn("Never invent /slash, dysfunc, or tool names", sp_n)
+        self.assertIn("No fake /cmd, dysfunc, or tool names", sp_e)
+        self.assertLess(len(sp_e), 1650)
+
+        # 5. _find_fake_commands_in_reply catches fake commands with ZERO false positives on valid cmds/paths/URLs
+        bad_reply = (
+            "Try `/rollback`, `/models`, `dysfunc clean`, `$ dysfunc rollback`, or:\n"
+            "```bash\ndysfunc dedupe ~/Music\n```\n"
+        )
+        found = dict(_find_fake_commands_in_reply(bad_reply))
+        self.assertEqual(found.get("/rollback"), "/undo")
+        self.assertEqual(found.get("/models"), "/model")
+        self.assertEqual(found.get("dysfunc clean"), "dysfunc check")
+        self.assertEqual(found.get("dysfunc rollback"), "dysfunc undo")
+        self.assertEqual(found.get("dysfunc dedupe"), "dysfunc dupes")
+
+        good_reply = (
+            "DysFunc is great! Use `/undo` or `dysfunc undo \"/tmp/demo\"` or `/help`. "
+            "Check `/home/user/Music`, `/tmp`, `https://api.groq.com/openai/v1/models`, and `dysfunc manual`.\n"
+            "```python\npath = '/not_a_cmd'\n```\n"
+            "```bash\ndysfunc check ~/Downloads --dry-run\n```\n"
+        )
+        self.assertEqual(_find_fake_commands_in_reply(good_reply), [])
+
+        # End-to-end run_ai_turn prints the made-up command warning notice below the AI reply
+        buf_turn = io.StringIO()
+        with (
+            patch("dysfunc_cli.ai_agent._dispatch_provider_call", return_value=AIResponse(text="Just run `/rollback` or `dysfunc clean`!")),
+            redirect_stdout(buf_turn),
+        ):
+            run_ai_turn(
+                cfg_full,
+                self.tmp,
+                "how do I undo?",
+                [],
+                [],
+                Style(enabled=False),
+                openai_messages=[],
+            )
+        out_t = buf_turn.getvalue()
+        self.assertIn("made-up command(s) spotted above", out_t)
+        self.assertIn("/rollback", out_t)
+        self.assertIn("/undo", out_t)
+        self.assertIn("dysfunc clean", out_t)
+        self.assertIn("dysfunc check", out_t)
+
+        # 6. Interactive session blocks fake /slash commands (never calls AI), while real paths pass through
+        ai_calls: list[str] = []
+
+        def fake_dispatch(cfg, *args, **kwargs):
+            ai_calls.append("called")
+            return AIResponse(text="Got your path!")
+
+        real_dir = self.tmp / "real_folder"
+        real_dir.mkdir()
+        inputs = iter(["/models", "/rollback", str(real_dir), "/end_convo"])
+        buf_sess = io.StringIO()
+        with (
+            patch("dysfunc_cli.ai_agent.load_config", return_value=cfg_full),
+            patch("dysfunc_cli.ai_agent.ensure_ai_ready", return_value=True),
+            patch("dysfunc_cli.ai_agent.confirm", return_value=True),
+            patch("dysfunc_cli.ai_agent._read_chat_input", side_effect=lambda _: next(inputs)),
+            patch("dysfunc_cli.ai_agent._dispatch_provider_call", side_effect=fake_dispatch),
+            redirect_stdout(buf_sess),
+        ):
+            self.assertEqual(run_ai_session(Style(enabled=False), target_path=self.tmp), 0)
+        s_out = buf_sess.getvalue()
+        self.assertIn("Unknown command '/models'. Did you mean '/model'?", s_out)
+        self.assertIn("Unknown command '/rollback'.", s_out)
+        self.assertEqual(len(ai_calls), 1)
+
+        # 7. Real subprocess check for unknown `dysfunc` subcommands (exit 2 + close-match hint)
+        p_typo = subprocess.run([sys.executable, "-m", "dysfunc_cli", "chek"], capture_output=True, text=True)
+        self.assertEqual(p_typo.returncode, 2)
+        self.assertIn("Unknown command 'chek'", p_typo.stderr)
+        self.assertIn("dysfunc check", p_typo.stderr)
+        p_bogus = subprocess.run([sys.executable, "-m", "dysfunc_cli", "boguscmd999"], capture_output=True, text=True)
+        self.assertEqual(p_bogus.returncode, 2)
+        self.assertIn("Unknown command 'boguscmd999'", p_bogus.stderr)
 
 
 if __name__ == "__main__":

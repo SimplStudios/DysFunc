@@ -8,7 +8,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from .platform_check import get_real_user_info
+from .platform_check import get_real_user_info, is_macos, is_windows
 
 
 PROVIDERS_MD_FILENAME = "PROVIDERS.md"
@@ -103,6 +103,14 @@ def _get_config_dir() -> Path:
     if override:
         return Path(override)
     _user, home, _uid = get_real_user_info()
+    if is_windows():
+        appdata = os.environ.get("APPDATA", "").strip()
+        return (Path(appdata) if appdata else home / "AppData" / "Roaming") / "dysfunc"
+    if is_macos():
+        legacy = home / ".config" / "dysfunc"
+        if legacy.exists():
+            return legacy
+        return home / "Library" / "Application Support" / "dysfunc"
     xdg = os.environ.get("XDG_CONFIG_HOME")
     if xdg and (not hasattr(os, "geteuid") or os.geteuid() != 0):
         return Path(xdg) / "dysfunc"

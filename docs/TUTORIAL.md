@@ -1,4 +1,4 @@
-# DysFunction Complete Technical Tutorial & Reference (v4.0.1)
+# DysFunction Complete Technical Tutorial & Reference (v4.0.2)
 
 Made by **SimplStudios** — free, open-source file organizer and alternative to Claude Code / Claude Cowork (CLI command: **`dysfunc`**).
 Runs on **Linux, macOS, and Windows** with zero external pip dependencies.
@@ -125,7 +125,7 @@ Even when invoked via `sudo`, DysFunc resolves the real `SUDO_USER` home directo
 Global flags accepted across commands:
 - `--dry-run` — Preview every planned change without writing or deleting anything
 - `--no-color` — Disable ANSI escape sequences (also respects `NO_COLOR` and `TERM=dumb`)
-- `-v` / `--version` — Print `DysFunction 4.0.1` and exit
+- `-v` / `--version` — Print `DysFunction 4.0.2` and exit
 - `-h` / `--help` — Show help overview (or `dysfunc help <command>`)
 
 ### Modes & Setup
@@ -217,7 +217,7 @@ Every reversible operation appends an `UndoAction` to `.dysfunc-undo.json`:
 
 ```json
 {
-  "version": "4.0.1",
+  "version": "4.0.2",
   "root": "/home/user/Music",
   "created_at": "2026-12-19T13:30:00",
   "retention_days": 3,

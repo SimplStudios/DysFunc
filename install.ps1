@@ -38,7 +38,7 @@ Write-Host @"
         |___/
 
   ╔════════════════════════════════════════════════════════╗
-  ║  Welcome to DysFunction  ·  v4.0.1                     ║
+  ║  Welcome to DysFunction  ·  v4.0.2                     ║
   ║  by SimplStudios  ·  Organize your digital life        ║
   ╚════════════════════════════════════════════════════════╝
 "@
@@ -98,7 +98,7 @@ try {
     New-Item -ItemType Directory -Path $libDir -Force | Out-Null
     New-Item -ItemType Directory -Path $binDir -Force | Out-Null
 
-    foreach ($item in @("dysfunc_cli", "dysfunc", "docs", "CHANGELOG.md", "PRIVACY_AND_DISCLAIMER.md")) {
+    foreach ($item in @("dysfunc_cli", "dysfunc", "docs", "README.md", "CHANGELOG.md", "PRIVACY_AND_DISCLAIMER.md")) {
         $src = Join-Path $sourceDir $item
         $dst = Join-Path $libDir $item
         if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }

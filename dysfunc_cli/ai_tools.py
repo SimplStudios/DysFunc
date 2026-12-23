@@ -84,7 +84,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="discover_drives",
         permission="open",
-        description="List mounted removable drives and common user dirs.",
+        description="Find mounted USB/SD/MP3 players, external drives & user dirs.",
         parameters={"type": "object", "properties": {}, "required": []},
     ),
     ToolSpec(
@@ -158,7 +158,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         name="folder_tree",
         permission="open",
-        description="ASCII dir tree.",
+        description="Full directory tree overview (best first step for inspecting folders).",
         parameters={
             "type": "object",
             "properties": {
@@ -1035,14 +1035,195 @@ def _scan_freedesktop_trash(trash_root: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[dict[str, Any], bool]:
+def _save_ai_undo(
+    undo_log: UndoLog,
+    cfg: DysFuncConfig,
+    resp: dict[str, Any],
+    undo_merge_roots: set[Path] | None,
+) -> None:
+    """Save (or merge within the same AI turn) an undo receipt and tag resp with undo metadata."""
+    if not undo_log.has_actions and not undo_log.system_warnings:
+        return
+    root_res = undo_log.root.resolve()
+    should_merge = bool(undo_merge_roots is not None and root_res in undo_merge_roots)
+    mp = undo_log.save(retention_days=cfg.retention_days, merge_existing=should_merge)
+    if mp is None:
+        return
+    if undo_merge_roots is not None:
+        undo_merge_roots.add(root_res)
+    if undo_log.has_actions:
+        count = len(undo_log.actions)
+        try:
+            saved_data = json.loads(mp.read_text(encoding="utf-8"))
+            if isinstance(saved_data, dict) and isinstance(saved_data.get("actions"), list):
+                count = len(saved_data["actions"])
+        except (OSError, json.JSONDecodeError):
+            pass
+        resp["undo_root"] = str(root_res)
+        resp["undo_count"] = count
+
+
+_HALLUCINATED_TOOL_ALIASES: dict[str, str] = {
+    "bash": "run_shell_command",
+    "sh": "run_shell_command",
+    "shell": "run_shell_command",
+    "terminal": "run_shell_command",
+    "exec": "run_shell_command",
+    "cmd": "run_shell_command",
+    "execute_command": "run_shell_command",
+    "run_command": "run_shell_command",
+    "list": "list_directory",
+    "ls": "list_directory",
+    "dir": "list_directory",
+    "list_files": "list_directory",
+    "read_dir": "list_directory",
+    "list_dir": "list_directory",
+    "tree": "folder_tree",
+    "dir_tree": "folder_tree",
+    "show_tree": "folder_tree",
+    "scan": "scan_directory",
+    "scan_dir": "scan_directory",
+    "drives": "discover_drives",
+    "list_drives": "discover_drives",
+    "find_drives": "discover_drives",
+    "read": "read_file",
+    "cat": "read_file",
+    "open_file": "read_file",
+    "view_file": "read_file",
+    "get_file": "read_file",
+    "write": "write_file",
+    "save_file": "write_file",
+    "create_file": "write_file",
+    "edit": "edit_file",
+    "modify_file": "edit_file",
+    "update_file": "edit_file",
+    "patch": "patch_file",
+    "apply_patch": "patch_file",
+    "mkdir": "create_directory",
+    "make_dir": "create_directory",
+    "create_dir": "create_directory",
+    "create_folder": "create_directory",
+    "rm": "delete_files",
+    "unlink": "delete_files",
+    "remove": "delete_files",
+    "remove_file": "delete_files",
+    "delete": "delete_files",
+    "delete_file": "delete_files",
+    "delete_folder": "delete_files",
+    "rmdir": "delete_files",
+    "mv": "move_or_copy",
+    "move": "move_or_copy",
+    "move_file": "move_or_copy",
+    "cp": "move_or_copy",
+    "copy": "move_or_copy",
+    "copy_file": "move_or_copy",
+    "rename": "move_or_copy",
+    "rename_file": "move_or_copy",
+    "grep": "search_text",
+    "ripgrep": "search_text",
+    "search": "search_text",
+    "search_files": "search_text",
+    "find_text": "search_text",
+    "find": "find_files",
+    "glob": "find_files",
+    "locate": "find_files",
+    "search_file": "find_files",
+    "stat": "file_info",
+    "file_stat": "file_info",
+    "metadata": "file_info",
+    "inspect_file": "file_info",
+    "du": "disk_stats",
+    "disk_usage": "disk_stats",
+    "stats": "disk_stats",
+    "dupes": "find_duplicates",
+    "duplicates": "find_duplicates",
+    "zip": "archive_files",
+    "compress": "archive_files",
+    "archive": "archive_files",
+    "unzip": "extract_archive",
+    "extract": "extract_archive",
+    "untar": "extract_archive",
+    "undo": "restore_undo",
+    "rollback": "restore_undo",
+    "redo": "redo_last_undo",
+    "web_search": "search_tool",
+    "google": "search_tool",
+    "search_web": "search_tool",
+    "fetch_url": "inspect_site",
+    "browse": "inspect_site",
+    "open_url": "inspect_site",
+    "curl_url": "inspect_site",
+    "exit": "end_conversation",
+    "quit": "end_conversation",
+    "bye": "end_conversation",
+    "end_chat": "end_conversation",
+}
+
+
+def _allowed_tool_names(cfg: DysFuncConfig) -> list[str]:
+    """Return real tool names currently permitted (and not Eco-pruned), excluding run_tool."""
+    perms = cfg.permissions
+    return [
+        s.name
+        for s in TOOL_SPECS
+        if s.name != "run_tool"
+        and not (cfg.cost_efficient_mode and s.name in ECO_PRUNED_TOOLS)
+        and not (
+            (s.permission == "open" and not perms.open)
+            or (s.permission == "read" and not perms.read)
+            or (s.permission == "write" and not perms.write)
+            or (s.permission == "admin" and not perms.admin)
+        )
+    ]
+
+
+def _suggest_tool_names(target: str, allowed_avail: list[str]) -> list[str]:
+    """Suggest closest REAL, currently permitted tool names for a hallucinated tool name."""
+    low = (target or "").strip().lower()
+    if not low:
+        return []
+    allowed_set = set(allowed_avail)
+    hints: list[str] = []
+    alias = _HALLUCINATED_TOOL_ALIASES.get(low)
+    if alias and alias in allowed_set:
+        hints.append(alias)
+    for m in difflib.get_close_matches(low, allowed_avail, n=3, cutoff=0.45):
+        if m not in hints:
+            hints.append(m)
+    return hints[:3]
+
+
+def _unknown_tool_result(name: str, cfg: DysFuncConfig) -> dict[str, Any]:
+    allowed_avail = _allowed_tool_names(cfg)
+    hints = _suggest_tool_names(name, allowed_avail)
+    msg = f"Unknown tool: {name}."
+    if hints:
+        msg += f" Did you mean: {', '.join(hints)}?"
+    else:
+        msg += " Only call real tools from 'available'."
+    res: dict[str, Any] = {
+        "ok": False,
+        "error": msg,
+        "available": allowed_avail,
+    }
+    if hints:
+        res["did_you_mean"] = hints
+    return res
+
+
+def execute_tool(
+    name: str,
+    args: dict[str, Any],
+    cfg: DysFuncConfig,
+    undo_merge_roots: set[Path] | None = None,
+) -> tuple[dict[str, Any], bool]:
     """
     Execute a tool strictly enforcing Open/Read/Write/Admin permissions.
     Returns (result_dict, should_end_chat).
     """
     spec = TOOL_SPEC_BY_NAME.get(name)
     if spec is None:
-        return {"ok": False, "error": f"Unknown tool: {name}"}, False
+        return _unknown_tool_result(name, cfg), False
 
     perms = cfg.permissions
     if spec.permission == "open" and not perms.open:
@@ -1059,33 +1240,18 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
     try:
         if name == "run_tool":
             target = str(args.get("name", "")).strip()
-            allowed_avail = [
-                s.name
-                for s in TOOL_SPECS
-                if s.name != "run_tool"
-                and not (cfg.cost_efficient_mode and s.name in ECO_PRUNED_TOOLS)
-                and not (
-                    (s.permission == "open" and not perms.open)
-                    or (s.permission == "read" and not perms.read)
-                    or (s.permission == "write" and not perms.write)
-                    or (s.permission == "admin" and not perms.admin)
-                )
-            ]
+            allowed_avail = _allowed_tool_names(cfg)
             if target in ("?", "list", "help"):
                 return {"ok": True, "available": allowed_avail}, False
             if not target or target == "run_tool":
                 return {"ok": False, "error": "Provide a valid target tool name.", "available": allowed_avail}, False
             tspec = TOOL_SPEC_BY_NAME.get(target)
             if tspec is None:
-                return {
-                    "ok": False,
-                    "error": f"Unknown tool: {target}",
-                    "available": allowed_avail,
-                }, False
+                return _unknown_tool_result(target, cfg), False
             if cfg.cost_efficient_mode and target in ECO_PRUNED_TOOLS:
                 return _eco_pruned_result(target), False
             target_args = args.get("args") if isinstance(args.get("args"), dict) else {}
-            res, end_flag = execute_tool(target, target_args, cfg)
+            res, end_flag = execute_tool(target, target_args, cfg, undo_merge_roots=undo_merge_roots)
             if not res.get("ok") and "permission" not in str(res.get("error", "")).lower():
                 props = tspec.parameters.get("properties", {}) if isinstance(tspec.parameters, dict) else {}
                 req = tspec.parameters.get("required", []) if isinstance(tspec.parameters, dict) else []
@@ -1528,7 +1694,6 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 undo_log.record_edit(p.resolve(), prev_bytes, raw_bytes, note="AI write_file overwrite")
             else:
                 undo_log.record_create(p.resolve(), len(raw_bytes), note="AI write_file create")
-            undo_log.save(retention_days=cfg.retention_days)
             resp: dict[str, Any] = {
                 "ok": True,
                 "path": str(p.resolve()),
@@ -1537,6 +1702,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 "new_size": len(raw_bytes),
                 "size_summary": format_size_delta(len(prev_bytes) if prev_bytes is not None else None, len(raw_bytes)),
             }
+            _save_ai_undo(undo_log, cfg, resp, undo_merge_roots)
             if undo_log.system_warnings:
                 resp["timeshift_note"] = TIMESHIFT_NOTE
                 resp["system_warnings"] = undo_log.system_warnings
@@ -1553,10 +1719,11 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             p.mkdir(parents=True, exist_ok=True)
             r_root = _resolve_user_path(args["receipt_root"]).resolve() if args.get("receipt_root") else p.parent.resolve()
             undo_log = UndoLog(root=r_root)
+            resp_md: dict[str, Any] = {"ok": True, "path": str(p.resolve()), "created": not already}
             if not already:
                 undo_log.record_mkdir(p.resolve(), note="AI create_directory")
-                undo_log.save(retention_days=cfg.retention_days)
-            return {"ok": True, "path": str(p.resolve()), "created": not already}, False
+                _save_ai_undo(undo_log, cfg, resp_md, undo_merge_roots)
+            return resp_md, False
 
         if name == "batch_create_files":
             root = _resolve_user_path(args["root"]).resolve()
@@ -1600,8 +1767,8 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                     "new_size": len(raw_bytes),
                     "size_summary": format_size_delta(len(prev_bytes) if prev_bytes is not None else None, len(raw_bytes)),
                 })
-            undo_log.save(retention_days=cfg.retention_days)
             resp = {"ok": True, "root": str(root), "count": len(created_info), "files": created_info}
+            _save_ai_undo(undo_log, cfg, resp, undo_merge_roots)
             if undo_log.system_warnings:
                 resp["timeshift_note"] = TIMESHIFT_NOTE
             return resp, False
@@ -1626,7 +1793,6 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             r_root = _resolve_user_path(args["receipt_root"]).resolve() if args.get("receipt_root") else p.parent.resolve()
             undo_log = UndoLog(root=r_root)
             undo_log.record_edit(p.resolve(), prev_bytes, new_bytes, note="AI edit_file")
-            undo_log.save(retention_days=cfg.retention_days)
             resp = {
                 "ok": True,
                 "path": str(p.resolve()),
@@ -1634,6 +1800,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 "new_size": len(new_bytes),
                 "size_summary": format_size_delta(len(prev_bytes), len(new_bytes)),
             }
+            _save_ai_undo(undo_log, cfg, resp, undo_merge_roots)
             if undo_log.system_warnings:
                 resp["timeshift_note"] = TIMESHIFT_NOTE
             return resp, False
@@ -1684,7 +1851,6 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             r_root = _resolve_user_path(args["receipt_root"]).resolve() if args.get("receipt_root") else p.parent.resolve()
             undo_log = UndoLog(root=r_root)
             undo_log.record_edit(p.resolve(), prev_bytes, new_bytes, note=f"AI patch_file ({applied_ops} op)")
-            undo_log.save(retention_days=cfg.retention_days)
             resp = {
                 "ok": True,
                 "path": str(p.resolve()),
@@ -1693,6 +1859,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 "new_size": len(new_bytes),
                 "size_summary": format_size_delta(len(prev_bytes), len(new_bytes)),
             }
+            _save_ai_undo(undo_log, cfg, resp, undo_merge_roots)
             if undo_log.system_warnings:
                 resp["timeshift_note"] = TIMESHIFT_NOTE
             return resp, False
@@ -1725,7 +1892,6 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 new_size=res_meta["new_size"],
                 note=f"AI edit_metadata ({', '.join(res_meta['changed']) or 'no-op'})",
             )
-            undo_log.save(retention_days=cfg.retention_days)
             resp = {
                 "ok": True,
                 "path": str(p.resolve()),
@@ -1736,6 +1902,7 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 "before": res_meta["before"],
                 "after": res_meta["after"],
             }
+            _save_ai_undo(undo_log, cfg, resp, undo_merge_roots)
             if undo_log.system_warnings:
                 resp["timeshift_note"] = TIMESHIFT_NOTE
             return resp, False
@@ -1755,15 +1922,18 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             permanent = bool(args.get("permanent", False))
             undo_log = UndoLog(root=root)
             handled, freed, errs = _quarantine_or_unlink(root, targets, permanent=permanent, dry_run=False, undo_log=undo_log)
-            if not permanent and undo_log.has_actions:
-                undo_log.save(retention_days=cfg.retention_days)
-            return {
+            resp_del: dict[str, Any] = {
                 "ok": True,
                 "handled": handled,
                 "mode": "permanent" if permanent else "quarantine",
                 "reclaimed_human": format_bytes(freed),
                 "errors": errs,
-            }, False
+            }
+            if permanent and handled > 0:
+                resp_del["can_undo"] = False
+            elif not permanent and undo_log.has_actions:
+                _save_ai_undo(undo_log, cfg, resp_del, undo_merge_roots)
+            return resp_del, False
 
         if name == "organize_files":
             p = _resolve_user_path(args["path"])
@@ -1804,14 +1974,15 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 }, False
             undo_log = UndoLog(root=root)
             res = apply_organize(plan, undo_log=undo_log)
-            if undo_log.has_actions:
-                undo_log.save(retention_days=cfg.retention_days)
-            return {
+            resp_org: dict[str, Any] = {
                 "ok": True,
                 "applied": res.applied,
                 "notes": plan.notes,
                 "errors": res.errors[:10],
-            }, False
+            }
+            if undo_log.has_actions:
+                _save_ai_undo(undo_log, cfg, resp_org, undo_merge_roots)
+            return resp_org, False
 
         if name == "sanitize_names":
             p = _resolve_user_path(args["path"])
@@ -1826,9 +1997,10 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 return {"ok": True, "dry_run": True, "planned": len(ops), "preview": [f"{o.src.name} -> {o.dst.name}" for o in ops[:30]]}, False
             undo_log = UndoLog(root=root)
             cnt, errs = apply_rename_doctor(ops, undo_log=undo_log)
+            resp_san: dict[str, Any] = {"ok": True, "sanitized": cnt, "errors": errs}
             if undo_log.has_actions:
-                undo_log.save(retention_days=cfg.retention_days)
-            return {"ok": True, "sanitized": cnt, "errors": errs}, False
+                _save_ai_undo(undo_log, cfg, resp_san, undo_merge_roots)
+            return resp_san, False
 
         if name == "prune_empty_dirs":
             p = _resolve_user_path(args["path"])
@@ -1837,11 +2009,19 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 return blocked, False
             if not p.exists() or not p.is_dir():
                 return {"ok": False, "error": f"Directory not found: {p}"}, False
-            empties = find_empty_folders(p.resolve())
+            root = p.resolve()
+            empties = find_empty_folders(root)
             if args.get("dry_run", False):
                 return {"ok": True, "dry_run": True, "planned": len(empties), "dirs": [str(d) for d in empties[:30]]}, False
             cnt, errs = sweep_empty_folders(empties)
-            return {"ok": True, "removed": cnt, "errors": errs}, False
+            resp_pr: dict[str, Any] = {"ok": True, "removed": cnt, "errors": errs}
+            undo_log = UndoLog(root=root)
+            for d in empties:
+                if not d.exists():
+                    undo_log.record_rmdir(d.resolve(), note="AI prune_empty_dirs")
+            if undo_log.has_actions:
+                _save_ai_undo(undo_log, cfg, resp_pr, undo_merge_roots)
+            return resp_pr, False
 
         if name == "create_playlist":
             p = _resolve_user_path(args["path"])
@@ -1850,9 +2030,25 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 return blocked, False
             if not p.exists() or not p.is_dir():
                 return {"ok": False, "error": f"Directory not found: {p}"}, False
-            mfolders = find_music_folders(p.resolve())
+            root = p.resolve()
+            mfolders = find_music_folders(root)
+            before_pl: dict[Path, bytes | None] = {}
+            for folder, _songs in mfolders:
+                pl_p = folder / "playlist.m3u"
+                before_pl[pl_p] = pl_p.read_bytes() if pl_p.exists() and pl_p.is_file() else None
             cnt, errs = generate_m3u_playlists(mfolders)
-            return {"ok": True, "created": cnt, "errors": errs}, False
+            resp_pl: dict[str, Any] = {"ok": True, "created": cnt, "errors": errs}
+            undo_log = UndoLog(root=root)
+            for pl_p, old_b in before_pl.items():
+                if pl_p.exists() and pl_p.is_file():
+                    new_b = pl_p.read_bytes()
+                    if old_b is None:
+                        undo_log.record_create(pl_p.resolve(), len(new_b), note="AI create_playlist")
+                    elif old_b != new_b:
+                        undo_log.record_edit(pl_p.resolve(), old_b, new_b, note="AI create_playlist overwrite")
+            if undo_log.has_actions:
+                _save_ai_undo(undo_log, cfg, resp_pl, undo_merge_roots)
+            return resp_pl, False
 
         if name == "inspect_receipt":
             p = _resolve_user_path(args["path"])
@@ -2229,12 +2425,9 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                     "size_summary": format_size_delta(prev_sz, new_sz),
                 })
 
-            if moved_or_copied:
-                undo_log.save(retention_days=cfg.retention_days)
-
             if not is_batch and moved_or_copied:
                 one = moved_or_copied[0]
-                return {
+                resp_mv: dict[str, Any] = {
                     "ok": True,
                     "mode": mode,
                     "conflict": conflict,
@@ -2242,9 +2435,11 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                     "dst": one["dst"],
                     "size_summary": one["size_summary"],
                     "count": 1,
-                }, False
+                }
+                _save_ai_undo(undo_log, cfg, resp_mv, undo_merge_roots)
+                return resp_mv, False
 
-            return {
+            resp_mvb: dict[str, Any] = {
                 "ok": bool(moved_or_copied) or bool(skipped),
                 "mode": mode,
                 "conflict": conflict,
@@ -2254,7 +2449,10 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                 "size_summary": format_size_delta(total_prev, total_new),
                 "items": moved_or_copied[:50],
                 "skipped": skipped[:25],
-            }, False
+            }
+            if moved_or_copied:
+                _save_ai_undo(undo_log, cfg, resp_mvb, undo_merge_roots)
+            return resp_mvb, False
 
         if name == "archive_files":
             raw_sources = args.get("sources") or []
@@ -2305,13 +2503,14 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
             sz = out_p.stat().st_size
             undo_log = UndoLog(root=out_p.parent.resolve())
             undo_log.record_create(out_p.resolve(), sz, note="AI archive_files")
-            undo_log.save(retention_days=cfg.retention_days)
-            return {
+            resp_arc: dict[str, Any] = {
                 "ok": True,
                 "archive_path": str(out_p.resolve()),
                 "items_packed": packed_count,
                 "size_human": format_bytes(sz),
-            }, False
+            }
+            _save_ai_undo(undo_log, cfg, resp_arc, undo_merge_roots)
+            return resp_arc, False
 
         if name == "extract_archive":
             arc_p = _resolve_user_path(args["archive_path"])
@@ -2348,9 +2547,26 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                         return {"ok": False, "error": f"Blocked unsafe archive path traversal (zip-slip): {unsafe[0]}"}, False
                     if dry_run:
                         return {"ok": True, "dry_run": True, "count": len(members), "members": members[:60]}, False
+                    pre_files: dict[Path, bytes | None] = {}
+                    for m in members:
+                        if m.endswith("/"):
+                            continue
+                        tp = (dest_root / m).resolve()
+                        pre_files[tp] = tp.read_bytes() if tp.exists() and tp.is_file() else None
                     dest_root.mkdir(parents=True, exist_ok=True)
                     zf.extractall(dest_root)
-                    return {"ok": True, "dest_dir": str(dest_root), "extracted_count": len(members)}, False
+                    undo_log = UndoLog(root=dest_root)
+                    for tp, old_b in pre_files.items():
+                        if tp.exists() and tp.is_file():
+                            new_b = tp.read_bytes()
+                            if old_b is None:
+                                undo_log.record_create(tp, len(new_b), note="AI extract_archive")
+                            elif old_b != new_b:
+                                undo_log.record_edit(tp, old_b, new_b, note="AI extract_archive overwrite")
+                    resp_ex: dict[str, Any] = {"ok": True, "dest_dir": str(dest_root), "extracted_count": len(members)}
+                    if undo_log.has_actions:
+                        _save_ai_undo(undo_log, cfg, resp_ex, undo_merge_roots)
+                    return resp_ex, False
 
             if low_name.endswith((".tar.gz", ".tgz", ".tar")):
                 with tarfile.open(arc_p, "r:*") as tf:
@@ -2363,9 +2579,26 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                         return {"ok": False, "error": f"Blocked unsafe tar member (path traversal/device): {unsafe[0]}"}, False
                     if dry_run:
                         return {"ok": True, "dry_run": True, "count": len(tmembers), "members": [m.name for m in tmembers[:60]]}, False
+                    pre_tfiles: dict[Path, bytes | None] = {}
+                    for m in tmembers:
+                        if m.isdir():
+                            continue
+                        tp = (dest_root / m.name).resolve()
+                        pre_tfiles[tp] = tp.read_bytes() if tp.exists() and tp.is_file() else None
                     dest_root.mkdir(parents=True, exist_ok=True)
                     tf.extractall(dest_root, members=tmembers)
-                    return {"ok": True, "dest_dir": str(dest_root), "extracted_count": len(tmembers)}, False
+                    undo_log = UndoLog(root=dest_root)
+                    for tp, old_b in pre_tfiles.items():
+                        if tp.exists() and tp.is_file():
+                            new_b = tp.read_bytes()
+                            if old_b is None:
+                                undo_log.record_create(tp, len(new_b), note="AI extract_archive")
+                            elif old_b != new_b:
+                                undo_log.record_edit(tp, old_b, new_b, note="AI extract_archive overwrite")
+                    resp_ext: dict[str, Any] = {"ok": True, "dest_dir": str(dest_root), "extracted_count": len(tmembers)}
+                    if undo_log.has_actions:
+                        _save_ai_undo(undo_log, cfg, resp_ext, undo_merge_roots)
+                    return resp_ext, False
 
             return {"ok": False, "error": "Unsupported archive format. Use .zip, .tar.gz, .tgz, or .tar."}, False
 
@@ -2422,15 +2655,16 @@ def execute_tool(name: str, args: dict[str, Any], cfg: DysFuncConfig) -> tuple[d
                     undo_log.record_edit(f.path.resolve(), raw, new_bytes, note=f"AI replace_in_files ({occ}x)")
                 if len(changes) >= max_files:
                     break
-            if not dry_run and undo_log.has_actions:
-                undo_log.save(retention_days=cfg.retention_days)
-            return {
+            resp_rep: dict[str, Any] = {
                 "ok": True,
                 "dry_run": dry_run,
                 "files_changed": len(changes),
                 "total_replacements": total_replacements,
                 "changes": changes,
-            }, False
+            }
+            if not dry_run and undo_log.has_actions:
+                _save_ai_undo(undo_log, cfg, resp_rep, undo_merge_roots)
+            return resp_rep, False
 
         if name == "read_docs":
             pkg_root = Path(__file__).resolve().parent.parent

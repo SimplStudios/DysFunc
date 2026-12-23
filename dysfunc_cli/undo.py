@@ -157,6 +157,19 @@ class UndoLog:
             )
         )
 
+    def record_rmdir(self, path: Path, note: str = "") -> None:
+        if self._guard_system_path(path):
+            return
+        self.actions.append(
+            UndoAction(
+                kind="rmdir",
+                src=str(path),
+                dst="",
+                timestamp=datetime.now().isoformat(timespec="seconds"),
+                note=note,
+            )
+        )
+
     def record_edit(
         self,
         path: Path,
@@ -217,7 +230,7 @@ class UndoLog:
     def has_actions(self) -> bool:
         return bool(self.actions)
 
-    def save(self, retention_days: int | None = None) -> Path | None:
+    def save(self, retention_days: int | None = None, *, merge_existing: bool = False) -> Path | None:
         """Persist `.dysfunc-undo.json` with retention metadata (default 3 days from config)."""
         if not self.actions and not self.system_warnings:
             return None
@@ -229,6 +242,23 @@ class UndoLog:
         expires_at = (now + timedelta(days=retention_days)).isoformat(timespec="seconds") if retention_days > 0 else ""
 
         manifest_path = self.root / UNDO_FILENAME
+        merged_actions = [a.to_dict() for a in self.actions]
+        merged_warnings = list(self.system_warnings)
+        if merge_existing and manifest_path.exists():
+            try:
+                prev_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(prev_data, dict):
+                    prev_actions = prev_data.get("actions", [])
+                    if isinstance(prev_actions, list):
+                        merged_actions = list(prev_actions) + merged_actions
+                    prev_warns = prev_data.get("system_warnings", [])
+                    if isinstance(prev_warns, list):
+                        for w in prev_warns:
+                            ws = str(w)
+                            if ws not in merged_warnings:
+                                merged_warnings.insert(0, ws)
+            except (OSError, json.JSONDecodeError):
+                pass
         payload = {
             "app": "DysFunc",
             "version": __version__,
@@ -236,8 +266,8 @@ class UndoLog:
             "created_at": now.isoformat(timespec="seconds"),
             "retention_days": retention_days,
             "expires_at": expires_at,
-            "system_warnings": list(self.system_warnings),
-            "actions": [a.to_dict() for a in self.actions],
+            "system_warnings": merged_warnings,
+            "actions": merged_actions,
         }
         try:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -250,7 +280,7 @@ class UndoLog:
                 except OSError:
                     pass
             try:
-                register_job(self.root, len(self.actions), retention_days, has_redo=False)
+                register_job(self.root, len(merged_actions), retention_days, has_redo=False)
             except OSError:
                 pass
             return manifest_path
@@ -403,6 +433,20 @@ def rollback_last_run(root: Path, dry_run: bool = False) -> UndoResult:
                 except OSError:
                     result.errors.append(f"Couldn't remove {created_dir.name}/ (not empty)")
                     result.skipped += 1
+
+            elif kind == "rmdir":
+                removed_dir = Path(src_str)
+                if removed_dir.exists():
+                    result.skipped += 1
+                    continue
+                if dry_run:
+                    result.restored += 1
+                    result.details.append(f"would restore removed dir {removed_dir.name}/")
+                    continue
+                removed_dir.mkdir(parents=True, exist_ok=True)
+                redo_actions.append(dict(entry))
+                result.restored += 1
+                result.details.append(f"restored removed dir {removed_dir.name}/")
 
             elif kind == "edit":
                 target = Path(src_str or dst_str)
@@ -573,6 +617,24 @@ def redo_last_undo(root: Path, dry_run: bool = False) -> UndoResult:
                 re_undo_actions.append(dict(entry))
                 result.restored += 1
                 result.details.append(f"re-created dir {dest_dir.name}/")
+
+            elif kind == "rmdir":
+                target_dir = Path(src_str)
+                if not target_dir.exists() or not target_dir.is_dir():
+                    result.skipped += 1
+                    continue
+                if dry_run:
+                    result.restored += 1
+                    result.details.append(f"would re-remove empty dir {target_dir.name}/")
+                    continue
+                try:
+                    target_dir.rmdir()
+                    re_undo_actions.append(dict(entry))
+                    result.restored += 1
+                    result.details.append(f"re-removed empty dir {target_dir.name}/")
+                except OSError:
+                    result.errors.append(f"Couldn't re-remove {target_dir.name}/ (not empty)")
+                    result.skipped += 1
 
             elif kind == "edit":
                 target = Path(src_str or dst_str)

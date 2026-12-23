@@ -1,6 +1,6 @@
 """DysFunction — Organize your digital life. Free and open-source by SimplStudios."""
 
-__version__ = "4.0.1"
+__version__ = "4.0.2"
 __app_name__ = "DysFunction"
 __cli_name__ = "dysfunc"
 __author__ = "SimplStudios"

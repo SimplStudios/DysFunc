@@ -39,6 +39,7 @@ from .ai_providers import (
 from .ai_skills import format_skills_for_prompt, list_all_skills
 from .ai_tools import ECO_PRUNED_TOOLS, TOOL_SPECS, execute_tool, format_permissions_summary, format_tool_call_preview
 from .ascii_art import Style, render_section_header, terminal_width
+from .commands import SUBCOMMANDS
 from .config import (
     BUILTIN_PROVIDERS,
     DEFAULT_PROVIDER_ORDER,
@@ -102,9 +103,12 @@ _SESSION_READ_CACHE: dict[int, dict[tuple[str, int | None, int | None], tuple[in
 _ALWAYS_TOOLS: frozenset[str] = frozenset({"run_tool"})
 _BOOT_TOOLS: tuple[str, ...] = ("read_preferences", "read_memory")
 _CORE_FILE_TOOLS: tuple[str, ...] = (
+    "discover_drives",
+    "folder_tree",
+    "scan_directory",
     "list_directory",
-    "read_file",
     "find_files",
+    "read_file",
 )
 _FILE_EXT_RE = re.compile(
     r"\b[a-zA-Z0-9_-]+\.(?:py|js|ts|tsx|jsx|json|md|txt|csv|log|yml|yaml|toml|ini|cfg|sh|ps1|bat|html|css|xml|mp3|flac|wav|m4a|ogg|m3u|zip|tar|gz|tgz|rar|7z|pdf|png|jpg|jpeg|webp|gif|mp4|mkv|mov)\b"
@@ -126,7 +130,7 @@ _ALL_TOOL_NAMES: tuple[str, ...] = tuple(s.name for s in TOOL_SPECS)
 
 _TOPIC_TOOL_PACKS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("list", "ls", "show file", "show folder", "what's in", "whats in", "inside", "contents", "entries", "browse", "dir", "folder", "files"), ("folder_tree", "list_directory")),
-    (("find", "locate", "where is", "missing", "largest", "biggest", "oldest", "newest"), ("find_files",)),
+    (("find", "locate", "where is", "find that", "find it", "missing", "largest", "biggest", "oldest", "newest"), ("find_files", "discover_drives")),
     (("read", "open", "view", "cat", "show me", "look at", "inspect file", "check file", "line"), ("read_file",)),
     (("create", "write", "new file", "generate", "save file", "add file", "script", "code"), ("write_file", "create_directory")),
     (("edit", "fix", "modify", "rewrite", "tweak", "refactor"), ("read_file", "edit_file")),
@@ -135,11 +139,11 @@ _TOPIC_TOOL_PACKS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("delete", "remove", "rm", "erase", "wipe", "quarantine"), ("delete_files",)),
     (("trash", "recycle", "bin", "recover"), ("inspect_trash", "view_recycle_bin")),
     (("exec", "shell", "terminal", "bash", "cmd", "command", "sudo", "apt", "pip", "npm", "git", "curl", "wget", "python", "chmod", "systemctl", "service", "run "), ("run_shell_command", "check_command_job")),
-    (("tree", "structure", "layout", "explore", "project", "overview", "scan", "map"), ("folder_tree", "scan_directory")),
+    (("tree", "structure", "layout", "explore", "project", "overview", "scan", "map", "check", "what's up", "whats up", "inspect", "see what", "wrong", "status"), ("folder_tree", "scan_directory", "discover_drives")),
     (("doc", "tutorial", "changelog", "readme", "guide", "help", "dysfunc", "version", "release", "provider", "settings"), ("read_docs",)),
     (("search", "web", "google", "tavily", "look up", "lookup", "online", "news", "latest", "current", "price", "weather"), ("search_tool", "inspect_site")),
     (("url", "http", "https", "www.", "site", "page", "link", "website", "article", "inspect"), ("inspect_site",)),
-    (("music", "mp3", "song", "track", "audio", "flac", "wav", "album", "artist", "id3", "playlist", "m3u", "tag"), ("music_audit",)),
+    (("music", "mp3", "mp3 player", "player", "walkman", "ipod", "dap", "song", "track", "audio", "flac", "wav", "album", "artist", "id3", "playlist", "m3u", "tag"), ("music_audit", "discover_drives")),
     (("playlist", "m3u"), ("create_playlist",)),
     (("metadata", "timestamp", "mtime", "atime", "mode", "date", "year", "genre", "id3", "tag", "artist", "album"), ("edit_metadata", "file_info")),
     (("perm", "permission", "admin", "access", "allow", "read-only", "readonly", "write on", "write off"), ("check_permissions",)),
@@ -158,7 +162,7 @@ _TOPIC_TOOL_PACKS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("diff", "compare", "difference", "mismatch", "sync"), ("diff_files", "compare_folders")),
     (("mkdir", "create folder", "new folder"), ("create_directory",)),
     (("scaffold", "batch", "multiple file"), ("batch_create_files", "create_directory")),
-    (("drive", "usb", "sd", "stick", "mount", "external", "device", "phone", "disk", "space", "storage", "big", "large", "size"), ("discover_drives", "disk_stats")),
+    (("drive", "usb", "sd", "stick", "mount", "external", "device", "phone", "player", "disk", "space", "storage", "big", "large", "size"), ("discover_drives", "disk_stats")),
     (("system", "os", "kernel", "cpu", "hardware", "info", "stat", "inode"), ("system_snapshot", "file_info")),
     (("job", "background", "running", "download", "install", "compile"), ("check_command_job",)),
     (("wait",), ("wait_for_command",)),
@@ -210,28 +214,24 @@ def _excluded_tools_for_cfg(
     if cfg.cost_efficient_mode:
         # Eco Mode sends ONLY the single run_tool meta-tool schema to slash per-turn schema tokens!
         return all_names - keep
+    # Normal Mode: always include permitted core navigation/inspection tools on active task turns
+    # so models NEVER get stuck guessing paths or hallucinating unlisted core tools (e.g. Cohere 422).
+    non_boot_hist = (history_tools or set()) - set(_BOOT_TOOLS)
+    if user_text or non_boot_hist:
+        keep |= (set(_CORE_FILE_TOOLS) & allowed)
     if is_boot_turn:
         keep |= (set(_BOOT_TOOLS) & allowed)
-    if history_tools:
-        non_boot_hist = history_tools - set(_BOOT_TOOLS)
+    if non_boot_hist:
         keep |= (non_boot_hist & allowed)
     raw = user_text or ""
     low_clean = _PATH_LIKE_RE.sub(" ", raw).lower()
-    matched_topic = False
     if raw:
         for keywords, tools in _TOPIC_TOOL_PACKS:
             if any(_kw_matches(kw, low_clean) for kw in keywords):
                 keep |= (set(tools) & allowed)
-                matched_topic = True
-        has_file_ext = bool(_FILE_EXT_RE.search(raw))
         has_path = bool(_PATH_LIKE_RE.search(raw))
-        if has_file_ext and "read_file" in allowed:
-            keep.add("read_file")
         if has_path and "update" in low_clean and not _PKG_MGR_RE.search(low_clean):
             keep |= ({"read_file", "edit_file"} & allowed)
-            matched_topic = True
-        if not matched_topic and has_path:
-            keep |= (set(_CORE_FILE_TOOLS) & allowed)
     if last_assistant_text:
         for nm in _ALL_TOOL_NAMES:
             if nm in allowed and nm != "run_tool" and nm not in _BOOT_TOOLS and nm in last_assistant_text:
@@ -437,26 +437,37 @@ def _build_casual_prompt(cfg: DysFuncConfig, cwd: Path, *, boot_req: bool, inclu
     return base
 
 
-_CHEATSHEET_CORE_GROUPS: tuple[tuple[str, ...], ...] = (
-    ("list_directory", "find_files", "disk_stats", "music_audit"),
+_CHEATSHEET_ECO_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("discover_drives", "folder_tree", "scan_directory", "list_directory", "find_files", "disk_stats", "music_audit"),
     ("read_file", "search_text", "file_info", "find_duplicates"),
+    ("write_file", "create_directory", "edit_file", "patch_file", "delete_files", "organize_files"),
+    ("check_command_job", "wait_for_command", "stop_command_job"),
+)
+_CHEATSHEET_EXTRA_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("disk_stats", "music_audit", "search_text", "file_info", "find_duplicates"),
     ("write_file", "create_directory", "edit_file", "patch_file", "delete_files", "organize_files"),
     ("check_command_job", "wait_for_command", "stop_command_job"),
 )
 
 
 def _format_tool_cheatsheet(allowed_set: set[str], prompt_named: set[str], *, eco: bool) -> str:
-    """Build 1 short permission-safe cheat-sheet line instead of dumping every extra tool name."""
+    """Build 1 short permission-safe helper cheat-sheet that forbids calling unlisted tools directly."""
+    source_groups = _CHEATSHEET_ECO_GROUPS if eco else _CHEATSHEET_EXTRA_GROUPS
     groups: list[str] = []
-    for grp in _CHEATSHEET_CORE_GROUPS:
+    for grp in source_groups:
         items = [t for t in grp if t in allowed_set and t not in prompt_named]
         if items:
             groups.append(",".join(items))
+    core_line = ""
+    if not eco:
+        core_on = [t for t in _CORE_FILE_TOOLS if t in allowed_set]
+        if core_on:
+            core_line = f"Core schemas: {','.join(core_on)}.\n"
     if not groups:
-        return ""
+        return core_line
     if eco:
-        return f"Eco(run_tool): {'|'.join(groups)}\n"
-    return f"Cheat-sheet(run_tool): {'|'.join(groups)} (+'?')\n"
+        return f"Via run_tool(name,args) ONLY (never call unlisted names directly): {'|'.join(groups)}\n"
+    return f"{core_line}Helpers (ONLY call via run_tool(name,args) if not in schemas, or name='?'): {'|'.join(groups)}\n"
 
 
 def build_system_prompt(
@@ -548,18 +559,31 @@ def build_system_prompt(
             mem_block = f"{mem_context}\n"
     summary_block = f"Summary of earlier chat: {conversation_summary}\n" if conversation_summary else ""
     if perms.write:
-        undo_rule = "4. Apologize on mistakes; restore_undo.\n" if eco else "4. Apologize on mistakes; restore_undo/redo_last_undo.\n"
+        undo_rule = (
+            "4. Mention undo after edits; restore_undo.\n"
+            if eco
+            else "4. After file changes, remind user how to undo (`dysfunc undo` / `/undo`); apologize & restore_undo on mistakes.\n"
+        )
     else:
         undo_rule = "4. Apologize on mistakes.\n"
     skills_line = "" if eco else f"Skills: {format_skills_for_prompt()}\n"
-    boot_rule = "" if eco else "0. FIRST CHAT TURN: call `read_preferences()` & `read_memory()` once; skip after.\n"
+    boot_rule = ""
     ref_line = f"{' '.join(tool_ref_notes)}\n" if tool_ref_notes else ""
     intro_line = (
         f"{__app_name__} AI v{__version__} (SimplStudios) — friendly Eco file organizer.\n"
         if eco
         else f"{__app_name__} AI v{__version__} (SimplStudios) — cooperative free open-source file organizer, alternative to Claude Code.\n"
     )
-    ref_hdr = "Tools:\n" if eco else "Exact Tool-Calling Reference (project files):\n"
+    ref_hdr = (
+        "Tools (unlisted→run_tool):\n"
+        if eco
+        else "Exact Tool-Calling Reference (project files; call via run_tool(name,args) if not in schemas):\n"
+    )
+    rule_6 = (
+        "6. Bye: end_conversation. No fake /cmd, dysfunc, or tool names.\n"
+        if eco
+        else "6. Bye/done: confirm casually, then end_conversation. Never invent /slash, dysfunc, or tool names.\n"
+    )
     # Static prefix first (identity, voice, skills, permissions, tool ref, rules) for maximum automatic provider prefix caching;
     # dynamic fields (env, eco notice, rolling summary, memory) sit at the bottom.
     return (
@@ -578,7 +602,7 @@ def build_system_prompt(
         f"3. EXTREME care on system files (confirm risky edits); chill on Downloads/user folders; no unprompted legal warnings.\n"
         f"{undo_rule}"
         f"5. Efficiency: use folder_tree/scan_directory/discover_drives first (never list folders 1-by-1 or guess from memory); batch ops.\n"
-        f"6. Bye/done: confirm casually, then end_conversation.\n"
+        f"{rule_6}"
         f"Env: {'|'.join(env_parts)}\n"
         f"{eco_line}"
         f"{summary_block}"
@@ -767,6 +791,175 @@ def _render_error_card(exc: ProviderError, style: Style) -> None:
             print(f"  {bar}  {style.dim(wrapped)}")
     print(_render_bottom_rule(style, style.bright_red))
     print("")
+
+
+def _render_undo_reminder(
+    undo_roots: dict[str, int],
+    permanent_deleted: int,
+    style: Style,
+) -> None:
+    """Guarantee users always see the exact undo command after any AI file change."""
+    if not undo_roots and permanent_deleted <= 0:
+        return
+    if undo_roots:
+        total_changes = sum(max(1, int(c)) for c in undo_roots.values())
+        noun = "change" if total_changes == 1 else "changes"
+        print(f"  {style.bright_cyan('↩')} {style.bold(f'Saved {total_changes} undoable {noun} — undo anytime:')}")
+        print(f"      {style.dim('In chat:')}      {style.cyan('/undo')}  {style.dim('(then /redo to re-apply)')}")
+        for r_path in undo_roots:
+            undo_cmd = f'dysfunc undo "{r_path}"'
+            print(f"      {style.dim('Any terminal:')} {style.cyan(undo_cmd)}")
+    if permanent_deleted > 0:
+        p_noun = "item" if permanent_deleted == 1 else "items"
+        print(
+            f"  {style.bright_red('⚠')} {style.bold(f'Permanently deleted {permanent_deleted} {p_noun}')} "
+            f"{style.dim('— cannot be undone.')}"
+        )
+    print("")
+
+
+_VALID_CLI_SUBCOMMANDS: frozenset[str] = frozenset(SUBCOMMANDS.keys()) | frozenset({"manual", "wizard"})
+_CLI_SUBCMD_ALIASES: dict[str, str] = {
+    "clean": "check",
+    "cleanup": "go",
+    "organize": "sort",
+    "dedup": "dupes",
+    "dedupe": "dupes",
+    "remove": "rm",
+    "erase": "rm",
+    "sanitize": "rename",
+    "fix": "music",
+    "rollback": "undo",
+    "revert": "undo",
+    "restore": "trash --restore",
+    "chat": "ai",
+    "models": "settings",
+    "upgrade": "update",
+    "usage": "stats",
+    "disk": "stats",
+    "empty": "prune",
+    "scan": "check",
+    "version": "-v",
+}
+_SLASH_CMD_ALIASES: dict[str, str] = {
+    "/models": "/model",
+    "/commands": "/help",
+    "/rollback": "/undo",
+    "/revert": "/undo",
+    "/restore": "/undo",
+    "/perms": "/permissions",
+    "/permission": "/permissions",
+    "/pref": "/prefs",
+    "/config": "/settings",
+    "/reset": "/clear",
+    "/bye": "/end_convo",
+    "/save": "/memory",
+    "/web": "/search",
+    "/browse": "/inspect",
+    "/usage": "/cost",
+    "/econ": "/eco",
+    "/economy": "/eco",
+    "/budget": "/eco",
+}
+_UNIX_TOP_DIRS: frozenset[str] = frozenset({
+    "/tmp", "/home", "/etc", "/usr", "/var", "/opt", "/dev", "/proc", "/sys",
+    "/mnt", "/media", "/root", "/boot", "/lib", "/lib64", "/bin", "/sbin",
+    "/run", "/snap", "/srv", "/windows", "/users", "/volumes", "/applications",
+    "/library", "/system",
+})
+_FENCED_BLOCK_RE = re.compile(r"```([a-zA-Z0-9_-]*)\n(.*?)```", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_CLI_IN_TEXT_RE = re.compile(r"(?:^|[ \t$`(>])dysfunc[ \t]+([a-z][a-z0-9_-]*)(?=$|[ \t`'\"),.:;!?|&])", re.MULTILINE)
+_SLASH_IN_CODE_RE = re.compile(r"^\s*(/[a-z][a-z0-9_-]*)(?:\s|$)")
+_SHELL_LANGS: frozenset[str] = frozenset({"", "sh", "bash", "zsh", "shell", "console", "terminal", "fish", "powershell", "ps1", "cmd"})
+
+
+def _find_fake_commands_in_reply(text: str) -> list[tuple[str, str | None]]:
+    """
+    Detect hallucinated '/slash' or 'dysfunc <subcmd>' references inside AI reply text.
+    Returns deduplicated [(bad_cmd, suggestion_or_none), ...] with zero false positives on paths/URLs.
+    """
+    if not text:
+        return []
+    found: list[tuple[str, str | None]] = []
+    seen: set[str] = set()
+
+    def _add(bad: str, hint: str | None) -> None:
+        if bad not in seen:
+            seen.add(bad)
+            found.append((bad, hint))
+
+    def _check_cli(sub: str) -> None:
+        low = sub.lower()
+        if low in _VALID_CLI_SUBCOMMANDS or low.startswith("-"):
+            return
+        alias = _CLI_SUBCMD_ALIASES.get(low)
+        if alias:
+            hint = f"dysfunc {alias}"
+        else:
+            matches = difflib.get_close_matches(low, sorted(_VALID_CLI_SUBCOMMANDS), n=1, cutoff=0.6)
+            hint = f"dysfunc {matches[0]}" if matches else None
+        _add(f"dysfunc {low}", hint)
+
+    # 1. Check shell fenced blocks for `dysfunc <fake_subcmd>`
+    def _strip_fence(m: re.Match[str]) -> str:
+        lang = (m.group(1) or "").strip().lower()
+        body = m.group(2) or ""
+        if lang in _SHELL_LANGS:
+            for cm in _CLI_IN_TEXT_RE.finditer(body):
+                _check_cli(cm.group(1))
+        return "\n"
+
+    outside_fences = _FENCED_BLOCK_RE.sub(_strip_fence, text)
+
+    # 2. Check inline backticked spans for `/fake` and `dysfunc <fake>`
+    for im in _INLINE_CODE_RE.finditer(outside_fences):
+        span = im.group(1).strip()
+        if not span:
+            continue
+        # Check `dysfunc <word>` (with optional leading `$`/`❯` prompt) inside inline code
+        span_cmd = span.lstrip("$❯> ").strip()
+        if span_cmd.startswith("dysfunc "):
+            cm = _CLI_IN_TEXT_RE.match(span_cmd)
+            if cm:
+                _check_cli(cm.group(1))
+            continue
+        # Check single-slash command inside inline code (skip multi-slash paths/URLs)
+        sm = _SLASH_IN_CODE_RE.match(span)
+        if sm:
+            tok = sm.group(1)
+            first_arg = span.split(maxsplit=1)[0]
+            if first_arg.count("/") >= 2 or "." in first_arg:
+                continue
+            low = tok.lower()
+            if low in _KNOWN_SLASH_COMMANDS or low in _UNIX_TOP_DIRS:
+                continue
+            try:
+                if Path(tok).exists():
+                    continue
+            except OSError:
+                pass
+            hint = _SLASH_CMD_ALIASES.get(low) or _suggest_slash_command(low)
+            _add(tok, hint)
+
+    return found
+
+
+def _render_fake_command_notice(reply_texts: list[str], style: Style) -> None:
+    """Warn the user clearly if an AI reply cited any command that doesn't exist."""
+    if not reply_texts:
+        return
+    combined = "\n".join(t for t in reply_texts if t)
+    bad = _find_fake_commands_in_reply(combined)
+    if not bad:
+        return
+    print(f"  {style.bright_yellow('!')} {style.bold('Heads up — made-up command(s) spotted above:')}")
+    for cmd_txt, hint in bad[:6]:
+        if hint:
+            print(f"      {style.dim('•')} {style.yellow(cmd_txt)} doesn't exist — did you mean {style.cyan(hint)}?")
+        else:
+            print(f"      {style.dim('•')} {style.yellow(cmd_txt)} doesn't exist in DysFunction.")
+    print(f"      {style.dim('Run /help or `dysfunc help` to see all real commands.')}\n")
 
 
 _KEEP_FALSE_KEYS = frozenset({"ok", "returncode", "truncated", "error", "content", "stdout", "stderr"})
@@ -2577,6 +2770,7 @@ def run_ai_turn(
     *,
     summary_state: dict[str, str] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
+    undo_state: dict[str, Any] | None = None,
 ) -> tuple[str, bool]:
     """
     Execute one full user turn (including multi-step tool calling & automatic API key rotation).
@@ -2614,23 +2808,21 @@ def run_ai_turn(
             _SESSION_DOC_FPS.clear()
         prev_fp = _SESSION_DOC_FPS.get(session_key)
         doc_changed = prev_fp is not None and prev_fp != doc_fp
-        # Cost-Efficient Mode skips turn-1 boot tool round-trips by inlining compact memory/prefs once directly.
-        effective_boot = boot_req and (not eco)
-        include_mem = (eco and boot_req) or ((not effective_boot) and ((not has_live_both) or doc_changed))
+        # Always inline compact stripped PREFERENCES.md & MEMORY.md cleanly instead of burning 2 wasted boot tool round-trips!
+        include_mem = (not has_live_both) or doc_changed
         if include_mem or has_live_both:
             _SESSION_DOC_FPS[session_key] = doc_fp
         # Ultra-tiny casual chat fast path: pure greetings/small-talk skip tool catalog & file essays completely!
         if _is_casual_chat(user_text, last_asst, hist_tools):
-            allowed = set(_active_permitted_tool_names(cfg, model))
-            excl = (set(_ALL_TOOL_NAMES) - (set(_BOOT_TOOLS) & allowed)) if effective_boot else set(_ALL_TOOL_NAMES)
-            sp = _build_casual_prompt(cfg, cwd, boot_req=effective_boot, include_memory=include_mem)
+            excl = set(_ALL_TOOL_NAMES)
+            sp = _build_casual_prompt(cfg, cwd, boot_req=False, include_memory=include_mem)
             return sp, excl
         excl = _excluded_tools_for_cfg(
             cfg,
             model,
             user_text=user_text,
             history_tools=hist_tools,
-            is_boot_turn=effective_boot or (is_first_turn and not has_live_both and not eco),
+            is_boot_turn=False,
             last_assistant_text=last_asst,
         )
         active_names = set(_ALL_TOOL_NAMES) - excl
@@ -2641,8 +2833,6 @@ def run_ai_turn(
             active_tool_names=active_names,
             conversation_summary=sum_box.get("summary", ""),
         )
-        if effective_boot:
-            sp += "\nFIRST TURN REQUIREMENT: call read_preferences() & read_memory() once.\n"
         return sp, excl
 
     system_prompt, turn_exclude = _build_turn_state(is_first_turn)
@@ -2652,14 +2842,17 @@ def run_ai_turn(
             cohere_messages.append({"role": "system", "content": system_prompt})
         else:
             cohere_messages[0] = {"role": "system", "content": system_prompt}
+        turn_start_idx = len(cohere_messages)
         cohere_messages.append({"role": "user", "content": user_text})
     elif dialect == "gemini":
+        turn_start_idx = len(gemini_contents)
         gemini_contents.append({"role": "user", "parts": [{"text": user_text}]})
     else:
         if not oai_msgs:
             oai_msgs.append({"role": "system", "content": system_prompt})
         else:
             oai_msgs[0] = {"role": "system", "content": system_prompt}
+        turn_start_idx = len(oai_msgs)
         oai_msgs.append({"role": "user", "content": user_text})
 
     should_exit = False
@@ -2669,6 +2862,11 @@ def run_ai_turn(
     exhausted_keys: set[str] = set()
     turn_list_dir_calls = 0
     turn_used_overview = False
+    tools_widened = False
+    turn_undo_roots: dict[str, int] = {}
+    turn_undo_merge: set[Path] = set()
+    turn_perm_deleted = 0
+    turn_reply_texts: list[str] = []
 
     streamer = ThoughtStreamer(style)
     try:
@@ -2695,7 +2893,9 @@ def run_ai_turn(
                 # Only rebuild prefix if summarization actually folded older turns; otherwise keep
                 # system_prompt + tool schemas byte-identical across rounds for maximum KV prefix caching
                 # on Groq, OpenRouter, Gemini, Cloudflare Workers AI, Cohere, and Custom providers!
-                system_prompt, turn_exclude = _build_turn_state(False)
+                system_prompt, rebuilt_exclude = _build_turn_state(False)
+                if not tools_widened:
+                    turn_exclude = rebuilt_exclude
                 if dialect == "cohere":
                     cohere_messages[0] = {"role": "system", "content": system_prompt}
                 elif dialect != "gemini":
@@ -2703,6 +2903,7 @@ def run_ai_turn(
             label = f"Thinking ({cfg.provider}/{model})..." if thinking_enabled else f"Working ({cfg.provider}/{model})..."
             t0 = time.monotonic()
             resp: AIResponse | None = None
+            widened_tools_retry = False
             while resp is None:
                 try:
                     if streamer.is_active():
@@ -2739,6 +2940,9 @@ def run_ai_turn(
                         exhausted_keys.add(api_key)
                     rotated = cfg.rotate_api_key(cfg.provider, exhausted_keys=exhausted_keys)
                     if rotated is None:
+                        if _round == 0:
+                            target_hist = cohere_messages if dialect == "cohere" else (gemini_contents if dialect == "gemini" else oai_msgs)
+                            del target_hist[turn_start_idx:]
                         raise
                     api_key, old_i, new_i = rotated
                     with streamer.pause_for_output():
@@ -2747,12 +2951,46 @@ def run_ai_turn(
                             f"switched to Key #{new_i} automatically."
                         )
                 except ProviderError as exc:
+                    err_low = (str(exc) + " " + (exc.cause or "")).lower()
+                    if (
+                        exc.status_code in (400, 422)
+                        and not widened_tools_retry
+                        and any(
+                            k in err_low
+                            for k in (
+                                "hallucinated",
+                                "tool_use_failed",
+                                "not found in tools",
+                                "not in tools",
+                                "not in request.tools",
+                                "not present in tools",
+                                "tool call validation",
+                                "unrecognized tool",
+                                "not declared",
+                                "unknown tool",
+                                "unknown function",
+                                "invalid tool",
+                            )
+                        )
+                    ):
+                        widened_tools_retry = True
+                        tools_widened = True
+                        # Auto-heal when Cohere/Groq/Gemini/etc. calls a tool by bare name directly instead of run_tool:
+                        # expose all permitted tools for this round (strictly respecting OFF permissions).
+                        turn_exclude = set(_ALL_TOOL_NAMES) - set(_active_permitted_tool_names(cfg, model))
+                        continue
                     if exc.status_code not in (401, 403):
+                        if _round == 0:
+                            target_hist = cohere_messages if dialect == "cohere" else (gemini_contents if dialect == "gemini" else oai_msgs)
+                            del target_hist[turn_start_idx:]
                         raise
                     if api_key:
                         exhausted_keys.add(api_key)
                     rotated = cfg.rotate_api_key(cfg.provider, exhausted_keys=exhausted_keys)
                     if rotated is None:
+                        if _round == 0:
+                            target_hist = cohere_messages if dialect == "cohere" else (gemini_contents if dialect == "gemini" else oai_msgs)
+                            del target_hist[turn_start_idx:]
                         raise
                     api_key, old_i, new_i = rotated
                     with streamer.pause_for_output():
@@ -2783,6 +3021,7 @@ def run_ai_turn(
                 )
 
             if resp.text:
+                turn_reply_texts.append(resp.text)
                 # Never hold the final reply hostage waiting for the thought ticker to finish!
                 if not resp.tool_calls:
                     streamer.release_and_summarize()
@@ -2815,12 +3054,19 @@ def run_ai_turn(
                 preview = format_tool_call_preview(tc.name, tc.arguments)
                 if streamer.is_active():
                     # Execute the tool RIGHT NOW while thoughts keep streaming live!
-                    result, end_flag = execute_tool(tc.name, tc.arguments, cfg)
+                    result, end_flag = execute_tool(tc.name, tc.arguments, cfg, undo_merge_roots=turn_undo_merge)
                 else:
                     with Spinner(f"Running {preview}", style=style):
-                        result, end_flag = execute_tool(tc.name, tc.arguments, cfg)
+                        result, end_flag = execute_tool(tc.name, tc.arguments, cfg, undo_merge_roots=turn_undo_merge)
                 status = style.bright_green("✓") if result.get("ok") else style.red("✗")
                 eff_name = str(tc.arguments.get("name", "")) if tc.name == "run_tool" else tc.name
+                if result.get("ok") and result.get("undo_root"):
+                    u_root = str(result["undo_root"])
+                    turn_undo_roots[u_root] = int(result.get("undo_count", turn_undo_roots.get(u_root, 0) + 1))
+                    if undo_state is not None:
+                        undo_state["last_undo_root"] = Path(u_root)
+                if eff_name == "delete_files" and result.get("ok") and result.get("mode") == "permanent":
+                    turn_perm_deleted += max(0, int(result.get("handled", 0)))
                 if eff_name in ("folder_tree", "scan_directory", "discover_drives"):
                     turn_used_overview = True
                 elif eff_name == "list_directory":
@@ -2926,6 +3172,8 @@ def run_ai_turn(
                     _coffee_break(20, style, sleep_fn=sleep_fn)
     finally:
         streamer.close()
+        _render_undo_reminder(turn_undo_roots, turn_perm_deleted, style)
+        _render_fake_command_notice(turn_reply_texts, style)
 
     return final_text, should_exit
 
@@ -2950,7 +3198,7 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
     print(f"  {style.dim('Workspace:')} {cwd}  {style.dim('· reports → dysfunc-data/ · cmd: dysfunc')}")
     print(f"  {style.dim('Legend:')}    {style.bright_green('YOU')} · {style.magenta('THOUGHT')} · {style.yellow('TOOL')} · {style.bright_blue('WEB')} · {style.bright_cyan('DYSFUNCTION AI')}")
     print(f"  {style.dim('Thinking:')}  {cfg.thinking_mode}  {style.dim('(/think compact | stream | expanded | off · /cost on|off · Shift+Enter / Ctrl+J = newline)')}")
-    print(f"  {style.dim('Commands:  /history · /cost · /model · /provider · /keys · /permissions · /search · /end_convo · /exit')}\n")
+    print(f"  {style.dim('Commands:  /history · /undo · /cost · /model · /provider · /keys · /permissions · /search · /end_convo · /exit')}\n")
 
     ensure_default_docs()
     cohere_messages: list[dict[str, Any]] = []
@@ -2958,6 +3206,7 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
     openai_messages: list[dict[str, Any]] = []
     thought_history: list[dict[str, Any]] = []
     summary_state: dict[str, str] = {"summary": ""}
+    undo_state: dict[str, Any] = {"last_undo_root": None, "last_redo_root": None}
     session_id: str | None = None
     session_created_at: str | None = None
 
@@ -2971,6 +3220,8 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
         openai_messages.clear()
         thought_history.clear()
         summary_state["summary"] = ""
+        undo_state["last_undo_root"] = None
+        undo_state["last_redo_root"] = None
         session_id = None
         session_created_at = None
 
@@ -3042,6 +3293,7 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                 thought_history=thought_history,
                 openai_messages=openai_messages,
                 summary_state=summary_state,
+                undo_state=undo_state,
             )
             _persist_session()
             return end_chat
@@ -3236,25 +3488,48 @@ def run_ai_session(style: Style, initial_prompt: str | None = None, target_path:
                 print("")
                 continue
             if cmd == "/undo":
-                res = rollback_last_run(cwd)
-                if not res.manifest_found:
-                    print(f"  {style.yellow('!')} No .dysfunc-undo.json found in {cwd}.\n")
+                if arg:
+                    target_root = Path(arg.strip().strip('"').strip("'")).expanduser().resolve()
                 else:
-                    print(f"  {style.bright_green('✓')} Undid {res.restored} item(s) ({res.skipped} skipped).")
+                    last_u = undo_state.get("last_undo_root")
+                    if isinstance(last_u, Path) and (last_u / ".dysfunc-undo.json").exists():
+                        target_root = last_u
+                    elif (cwd / ".dysfunc-undo.json").exists():
+                        target_root = cwd
+                    else:
+                        target_root = last_u if isinstance(last_u, Path) else cwd
+                res = rollback_last_run(target_root)
+                if not res.manifest_found:
+                    print(f"  {style.yellow('!')} No .dysfunc-undo.json found in {target_root}.\n")
+                else:
+                    print(f"  {style.bright_green('✓')} Undid {res.restored} item(s) in {target_root} ({res.skipped} skipped).")
                     for d in res.details[:10]:
                         print(f"      {style.dim(d)}")
                     for w in res.system_warnings[:3]:
                         print(f"  {style.yellow('!')} {w}")
                     if res.redo_saved:
-                        print(f"  {style.dim('Saved .dysfunc-redo.json — run /redo to re-apply.')}")
+                        undo_state["last_redo_root"] = target_root
+                        redo_msg = f'Saved .dysfunc-redo.json — run /redo or dysfunc redo "{target_root}" to re-apply.'
+                        print(f"  {style.dim(redo_msg)}")
                     print("")
                 continue
             if cmd == "/redo":
-                res = redo_last_undo(cwd)
-                if not res.manifest_found:
-                    print(f"  {style.yellow('!')} No .dysfunc-redo.json found in {cwd}.\n")
+                if arg:
+                    target_root = Path(arg.strip().strip('"').strip("'")).expanduser().resolve()
                 else:
-                    print(f"  {style.bright_green('✓')} Redid {res.restored} item(s) ({res.skipped} skipped).")
+                    last_r = undo_state.get("last_redo_root")
+                    if isinstance(last_r, Path) and (last_r / ".dysfunc-redo.json").exists():
+                        target_root = last_r
+                    elif (cwd / ".dysfunc-redo.json").exists():
+                        target_root = cwd
+                    else:
+                        target_root = last_r if isinstance(last_r, Path) else cwd
+                res = redo_last_undo(target_root)
+                if not res.manifest_found:
+                    print(f"  {style.yellow('!')} No .dysfunc-redo.json found in {target_root}.\n")
+                else:
+                    undo_state["last_undo_root"] = target_root
+                    print(f"  {style.bright_green('✓')} Redid {res.restored} item(s) in {target_root} ({res.skipped} skipped).")
                     for d in res.details[:10]:
                         print(f"      {style.dim(d)}")
                     print("")

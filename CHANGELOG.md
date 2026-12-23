@@ -6,21 +6,41 @@ All notable changes to **DysFunction** (CLI command: `dysfunc`) — a free, open
 
 ---
 
+## v4.0.2 — 2026-12-23
+**Small Update: Groq HTTP 429 Classification & Retry-After Hints, Clean Header Wrapping, Cohere Tool-Call Prompt Clarity, and macOS/Windows `PROVIDERS.md` Path Parity (Manual Mode Untouched).**
+
+### Fixed
+- **Groq HTTP 429 misclassified as `QUOTA / CREDITS DEPLETED` (`ai_providers.py`)**: checks HTTP `429` and explicit rate-limit phrases (`rate_limit_exceeded`, `tokens per minute`, `requests per minute`, `try again in`) *before* fuzzy billing/credit keywords so Groq upsell links (`https://console.groq.com/settings/billing`) never show a fake credit-exhaustion error. HTTP `402` remains `QuotaExhaustedError`.
+- **Retry-After wait hints (`ai_providers.py`)**: reads the HTTP `Retry-After` header and provider body snippets (`"Please try again in 4.35s"` / `"890ms"` / `"1m12.5s"`), storing `retry_after` on `RateLimitError` and showing the real wait time on the error card.
+- **Truncated banner headers (`ascii_art.py`)**: `render_section_header` now wraps long `title` and `subtitle` lines cleanly with `textwrap.wrap` instead of slicing mid-word (fixing `Admin=ON (D │` cutting off `(DANGEROUS!)`).
+- **System prompt tool-calling clarity (`ai_agent.py`)**: clarifies directly in the tool-reference header to invoke any tool not present in active schemas via `run_tool(name,args)`, preventing unnecessary Cohere 422 / Groq 400 retry rounds while keeping Normal-mode token usage lean.
+- **Custom provider config-dir parity on macOS & Windows (`custom_providers.py`)**: matches `config.get_config_dir()` (`Library/Application Support/dysfunc` on fresh macOS installs and `APPDATA\dysfunc` on Windows) so `PROVIDERS.md` always lives alongside `config.json`.
+- **Guaranteed Undo Reminders & Multi-Edit Undo Merging (`undo.py`, `ai_tools.py`, `ai_agent.py`)**:
+  - Automatically prints the exact undo command (`/undo` in chat and `dysfunc undo "<root>"` from any terminal) after **every** AI file change or batch change — even on Eco Mode, small models, or mid-turn HTTP 429 failures after earlier edits — and honestly warns when `delete_files(permanent=True)` cannot be undone.
+  - Merges multiple file changes made to the same folder inside one AI turn into a single `.dysfunc-undo.json` receipt so `dysfunc undo` and `/undo` roll back **all** of them in exact LIFO reverse order (without changing Manual Mode defaults).
+  - Adds undo/redo tracking to `extract_archive` (zip/tar), `create_playlist`, and `prune_empty_dirs` (`rmdir` rollback/redo).
+  - Upgrades `/undo [path]` and `/redo [path]` in AI chat to automatically target the folder the AI just modified (including USB/MP3 player drives outside `cwd`).
+- **Python 3.8–3.11 f-string compatibility fix (`ai_agent.py`)**: removed backslashes inside f-string expressions so older Python installs launch cleanly.
+- **Rebuilt compressed release zip (`release/DysFunction-4.0.2.zip`)**: ships all `v4.0.1` + `v4.0.2` fixes cleanly in a ~286 KB `ZIP_DEFLATED` archive, verified end-to-end across all 6 providers and real subprocess CLI commands.
+
+---
+
 ## v4.0.1 — 2026-12-21
-**Small Update: Cross-Provider Token Optimization, Boilerplate Stripping, Grouped Cheat-Sheet, and Aggressive Cost-Efficient (Eco) Mode (Manual Mode Untouched).**
+**Small Update: Cross-Provider Token Optimization, Boilerplate Stripping, Smarter Normal-Mode Core Tools, Zero-Roundtrip Casual Greetings, and Aggressive Cost-Efficient (Eco) Mode (Manual Mode Untouched).**
 
 ### Improved (Normal Mode & All 6 AI Providers — Zero Weakening)
-- **Default `PREFERENCES.md` & `MEMORY.md` boilerplate stripping (`memory.py`)**: strips untouched template lines in both AI prompts (`2,661 → 1,622` chars with defaults, **-39.0%**) and `read_preferences`/`read_memory` tool outputs (`"(defaults)"` when untouched) while keeping every custom user preference and memory note 100% intact.
-- **1-line grouped `Cheat-sheet(run_tool)` (`ai_agent.py`)**: replaces the ~545-character inactive tool dump with 1 concise permission-filtered line (`run_tool(name="?")` lists all allowed tools dynamically on request), strictly enforcing OFF permission bans (`Open`/`Read`/`Write`/`Admin`).
+- **Instant 1-call Turn-1 greetings + inlined custom prefs/memory (`ai_agent.py`, `memory.py`)**: removed forced Turn-1 `read_preferences()` / `read_memory()` boot round-trips (`"hey bro"` drops from **3 API calls → 1 call** at ~170 prompt chars with `tools` omitted) while cleanly inlining custom `PREFERENCES.md` & `MEMORY.md` lines when customized (**0 extra chars** when untouched defaults) and keeping both read tools available whenever asked.
+- **Core navigation & inspection schemas always ready in Normal Mode (`ai_agent.py`, `ai_tools.py`)**: Normal-mode active tasks now always expose `discover_drives`, `folder_tree`, `scan_directory`, `list_directory`, `find_files`, and `read_file` alongside topic packs (such as `music_audit` & `disk_stats` on MP3 player checks) so models inspect USB/MP3 drives directly on Turn 1 without asking for mount points or looping folder-by-folder.
+- **Automatic HTTP 400/422 hallucinated-tool recovery + Turn-0 rollback (`ai_agent.py`, `install.sh`, `install.ps1`)**: catches `HALLUCINATED_ALL_TOOL_CALLS` (Cohere 422), `tool_use_failed` (Groq 400), and unlisted-tool errors across all providers by widening to permitted tools silently (strictly respecting OFF permission bans), rolls back dangling `user` turns on unrecoverable Round-0 errors, and copies `README.md` cleanly in both installers so `read_docs(doc="readme")` always works after installation.
+- **1-line grouped helper cheat-sheet & stripped defaults (`ai_agent.py`, `memory.py`)**: strips untouched template lines in prompts (`2,661 → 1,611` chars, **-39.5%**) and `read_preferences`/`read_memory` outputs while preserving every custom user rule, and pairs `Core schemas` with 1 short `Helpers (ONLY call via run_tool)` line (`run_tool(name="?")` lists allowed tools dynamically).
 - **Wire compression across Cohere, Gemini, Cloudflare Workers AI, Groq, OpenRouter & Custom (`ai_providers.py`)**:
   - **OpenRouter & Anthropic**: multi-point ephemeral `cache_control` across system prompt, trailing static `tools` item, and penultimate history turn (`len >= 5`), each with independent learned HTTP 400/422 fallback sets.
-  - **All OpenAI-compatible & Cohere**: compacts assistant `tool_calls` JSON arguments (`separators=(",",":")`) and JSON tool outputs on the wire without mutating caller history; prunes stale Cohere `tool_plan` fields beyond the last 2 messages.
+  - **All OpenAI-compatible & Cohere**: compacts assistant `tool_calls` JSON arguments (`separators=(",",":")`) and JSON tool outputs on the wire without mutating caller history; prunes stale Cohere `tool_plan` fields beyond the last 2 messages and guards empty assistant turns.
   - **Gemini**: slims TOON `functionResponse` payloads (`{"t": ...}`), compacts turn parts, strips stray non-thought `<think>` tags, and preserves `thoughtSignature` verbatim.
 - **Expanded TOON-TSV, stale masking & pointer stubs**: added TOON-TSV rows for `discover_drives` and `find_duplicates`, masked older bulky `search_tool`/`inspect_site`/`music_audit`/`disk_stats` outputs cleanly in multi-turn history, and enabled oversized output pointer stubs across both Normal (>8k) and Eco (>3.5k) modes.
-- **Measured turn-1 reduction (Normal Mode, OpenRouter/OpenAI/Cohere with default docs)**: `3,954 → 2,951` chars (~988 → **~737 tok**, **-25.4%** below v4.0.0 with identical capabilities).
 
 ### Improved (Aggressive Cost-Efficient Mode — OFF by Default)
-- **Single meta-tool schema + pruned Eco helpers**: when Cost-Efficient Mode is ON, sends **only `run_tool`** (`1,329 → 242` chars on OpenAI/Cohere, **238** on Gemini — **-74.0%** schema tokens vs v4.0.0 Eco), prunes 17 heavy/secondary convenience helpers (`ECO_PRUNED_TOOLS`) cleanly without errors, collapses custom `PREFERENCES.md`/`MEMORY.md` to 1 short line (`<=140` chars), disables thinking tokens completely, tightens output caps (`list_directory` 40, `find_files` 25, `folder_tree` 40 lines, `read_file` 2,000 chars, `run_shell_command` 1,200/500, `search_tool` 3, `search_text` 15, `inspect_site` 1,200), auto-summarizes sooner (`6` msgs / `3,500` chars / `keep_recent=3`), and lowers total turn-1 prompt+tools to **1,488 chars (~372 tokens, -52.5% vs v4.0.0 Eco)** while keeping cute ~20s coffee breaks. *Manual Mode was not touched.*
+- **Single meta-tool schema + pruned Eco helpers**: when Cost-Efficient Mode is ON, sends **only `run_tool`** (`1,329 → 242` chars on OpenAI/Cohere, **238** on Gemini — **-74.0%** schema tokens vs v4.0.0 Eco), prunes 17 heavy/secondary convenience helpers (`ECO_PRUNED_TOOLS`) cleanly without errors, collapses custom `PREFERENCES.md`/`MEMORY.md` to 1 short line (`<=140` chars), disables thinking tokens completely, tightens output caps (`list_directory` 40, `find_files` 25, `folder_tree` 40 lines, `read_file` 2,000 chars, `run_shell_command` 1,200/500, `search_tool` 3, `search_text` 15, `inspect_site` 1,200), auto-summarizes sooner (`6` msgs / `3,500` chars / `keep_recent=3`), and lowers total turn-1 prompt+tools to **~1,550 chars (~387 tokens)** while keeping cute ~20s coffee breaks. *Manual Mode was not touched.*
 
 ---
 

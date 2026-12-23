@@ -165,7 +165,7 @@ cat <<'EOF'
         |___/
 
   ╔════════════════════════════════════════════════════════╗
-  ║  Welcome to DysFunction  ·  v4.0.1                     ║
+  ║  Welcome to DysFunction  ·  v4.0.2                     ║
   ║  by SimplStudios  ·  Organize your digital life        ║
   ╚════════════════════════════════════════════════════════╝
 EOF
@@ -235,7 +235,7 @@ cp "${SOURCE_DIR}/dysfunc" "${LIB_DIR}/dysfunc"
 if [ -d "${SOURCE_DIR}/docs" ]; then
   cp -r "${SOURCE_DIR}/docs" "${LIB_DIR}/docs"
 fi
-for extra_doc in CHANGELOG.md PRIVACY_AND_DISCLAIMER.md; do
+for extra_doc in README.md CHANGELOG.md PRIVACY_AND_DISCLAIMER.md; do
   if [ -f "${SOURCE_DIR}/${extra_doc}" ]; then
     cp "${SOURCE_DIR}/${extra_doc}" "${LIB_DIR}/${extra_doc}"
   fi

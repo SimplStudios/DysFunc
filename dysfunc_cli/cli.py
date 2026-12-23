@@ -626,6 +626,19 @@ def main(argv: list[str] | None = None) -> int:
         if filtered_args and filtered_args[0] in ("wizard", "manual"):
             force_manual = True
             filtered_args = filtered_args[1:]
+        elif (
+            filtered_args
+            and not filtered_args[0].startswith("-")
+            and not Path(os.path.expanduser(filtered_args[0])).exists()
+        ):
+            import difflib
+
+            bad_cmd = filtered_args[0]
+            valid = sorted(set(SUBCOMMANDS.keys()) | {"manual", "wizard"})
+            matches = difflib.get_close_matches(bad_cmd.lower(), valid, n=1, cutoff=0.55)
+            hint = f" Did you mean 'dysfunc {matches[0]}'?" if matches else ""
+            sys.stderr.write(f"Unknown command '{bad_cmd}'.{hint} Run 'dysfunc help' for all commands.\n")
+            return 2
 
         parser = build_wizard_parser()
         args = parser.parse_args(filtered_args)

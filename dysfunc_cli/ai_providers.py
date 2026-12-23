@@ -54,17 +54,70 @@ class ProviderError(RuntimeError):
 class RateLimitError(ProviderError):
     """Raised on HTTP 429 or explicit per-minute/token rate limits."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        category: str = "rate_limited",
+        cause: str = "",
+        suggestion: str = "",
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=status_code,
+            category=category,
+            cause=cause,
+            suggestion=suggestion,
+        )
+        self.retry_after = retry_after
+
 
 class QuotaExhaustedError(ProviderError):
     """Raised on HTTP 402 or exhausted API credits / token quota."""
 
 
-def _classify_http_error(code: int, body: str, reason: str) -> ProviderError:
+def _parse_retry_after(body: str, headers: Any = None) -> float | None:
+    """Extract wait duration in seconds from Retry-After header or provider error body."""
+    if headers is not None:
+        try:
+            raw_hdr = headers.get("Retry-After") or headers.get("retry-after")
+        except Exception:
+            raw_hdr = None
+        if raw_hdr is not None:
+            try:
+                val = float(str(raw_hdr).strip())
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+    if body:
+        m_min_sec = re.search(r"try again in\s+(\d+)m(\d+(?:\.\d+)?)s", body, re.IGNORECASE)
+        if m_min_sec:
+            return int(m_min_sec.group(1)) * 60.0 + float(m_min_sec.group(2))
+        m_single = re.search(
+            r"try again in\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|secs|second|seconds|m|min|mins|minute|minutes)\b",
+            body,
+            re.IGNORECASE,
+        )
+        if m_single:
+            num = float(m_single.group(1))
+            unit = m_single.group(2).lower()
+            if unit == "ms":
+                return max(0.1, num / 1000.0)
+            if unit.startswith("m"):
+                return num * 60.0
+            return num
+    return None
+
+
+def _classify_http_error(code: int, body: str, reason: str, headers: Any = None) -> ProviderError:
     snippet = re.sub(r"\s+", " ", (body or reason or "").strip())[:240]
     msg = f"HTTP {code}: {snippet}" if snippet else f"HTTP {code}"
     low = (body or reason or "").lower()
 
-    if code == 402 or any(k in low for k in ("insufficient", "quota exceeded", "billing", "credit", "out of tokens", "trial key")):
+    if code == 402:
         return QuotaExhaustedError(
             msg,
             status_code=code,
@@ -72,13 +125,41 @@ def _classify_http_error(code: int, body: str, reason: str) -> ProviderError:
             cause="This API key ran out of credits or hit its billing/token quota.",
             suggestion="Add a backup key with `/keys`, switch provider with `/provider`, or use `dysfunc manual` (0 tokens).",
         )
-    if code == 429 or any(k in low for k in ("rate limit", "too many requests", "resource_exhausted", "tokens per minute")):
+    # Check HTTP 429 and explicit rate-limit phrases BEFORE fuzzy quota keywords so Groq 429
+    # upsell URLs (e.g. https://console.groq.com/settings/billing) are never misclassified as 402.
+    if code == 429 or any(
+        k in low
+        for k in (
+            "rate limit",
+            "rate_limit_exceeded",
+            "too many requests",
+            "resource_exhausted",
+            "tokens per minute",
+            "requests per minute",
+            "try again in",
+        )
+    ):
+        retry_after = _parse_retry_after(body or "", headers=headers)
+        wait_hint = (
+            f"Wait ~{max(1, int(round(retry_after)))} seconds and retry"
+            if retry_after is not None and retry_after > 0
+            else "Wait ~15–60 seconds and retry"
+        )
         return RateLimitError(
             msg,
             status_code=code,
             category="rate_limited",
             cause="You hit the provider's requests-per-minute or tokens-per-minute limit.",
-            suggestion="Wait ~15–60 seconds, add a backup key with `/keys` for auto-rotation, or try `/think off`.",
+            suggestion=f"{wait_hint}, add a backup key with `/keys` for auto-rotation, or try `/think off`.",
+            retry_after=retry_after,
+        )
+    if any(k in low for k in ("insufficient", "quota exceeded", "billing", "credit", "out of tokens", "trial key")):
+        return QuotaExhaustedError(
+            msg,
+            status_code=code,
+            category="quota_exhausted",
+            cause="This API key ran out of credits or hit its billing/token quota.",
+            suggestion="Add a backup key with `/keys`, switch provider with `/provider`, or use `dysfunc manual` (0 tokens).",
         )
     if code == 401:
         if "10000" in low and ("authentication error" in low or "cloudflare" in low):
@@ -251,7 +332,7 @@ def default_http_post(url: str, headers: dict[str, str], payload: dict[str, Any]
             err_body = exc.read().decode("utf-8", errors="ignore")[:600]
         except OSError:
             pass
-        raise _classify_http_error(exc.code, err_body, str(exc.reason)) from exc
+        raise _classify_http_error(exc.code, err_body, str(exc.reason), headers=getattr(exc, "headers", None)) from exc
     except (urllib.error.URLError, OSError, json.JSONDecodeError, ssl.SSLError, TimeoutError) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, Exception) else exc
         raise _classify_network_error(reason) from exc
@@ -268,7 +349,7 @@ def default_http_get(url: str, headers: dict[str, str], timeout: float = 10.0) -
             err_body = exc.read().decode("utf-8", errors="ignore")[:600]
         except OSError:
             pass
-        raise _classify_http_error(exc.code, err_body, str(exc.reason)) from exc
+        raise _classify_http_error(exc.code, err_body, str(exc.reason), headers=getattr(exc, "headers", None)) from exc
     except (urllib.error.URLError, OSError, json.JSONDecodeError, ssl.SSLError, TimeoutError) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, Exception) else exc
         raise _classify_network_error(reason) from exc
@@ -729,6 +810,9 @@ def _prune_cohere_thinking_blocks(messages: list[dict[str, Any]]) -> list[dict[s
                 nm["content"] = cleaned
             else:
                 nm.pop("content", None)
+        if not nm.get("content") and not nm.get("tool_calls"):
+            nm["content"] = "(ok)"
+            changed = True
         out.append(nm if changed else m)
     return out
 
